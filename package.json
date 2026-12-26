@@ -1,0 +1,13 @@
+{
+  "name": "llm-meter",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Claude Code and Codex limits, token usage and running sessions, as a dashboard and a desktop widget",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.mjs --open",
+    "test": "node --test test/usage.test.mjs test/live.test.mjs"
+  }
+}

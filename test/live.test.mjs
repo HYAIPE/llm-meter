@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { claudeEvents, codexEvents, findTerminals, hideSecrets, readLive, terminalOf, windowFor, withDone } from '../lib/live.mjs';
+
+const timestamp = '2026-12-25T18:00:00Z';
+
+test('Claude feed keeps prompts, replies, commands and errors, and drops injected text', () => {
+  const { events, model } = claudeEvents([
+    { type: 'user', timestamp, message: { content: '<system-reminder>x</system-reminder>Fix it' } },
+    { type: 'user', timestamp, isMeta: true, message: { content: 'hidden' } },
+    { type: 'assistant', timestamp, message: { model: 'm', content: [{ type: 'thinking', thinking: 'no' }, { type: 'text', text: 'On it' }, { type: 'tool_use', name: 'Bash', input: { command: 'ls' } }] } },
+    { type: 'user', timestamp, message: { content: [{ type: 'tool_result', is_error: true, content: 'boom' }] } },
+  ]);
+  assert.equal(model, 'm');
+  assert.deepEqual(events.map((e) => [e.kind, e.text]), [['you', 'Fix it'], ['says', 'On it'], ['does', 'Bash: ls'], ['error', 'boom']]);
+});
+
+test('Codex feed tracks whether a turn is still running', () => {
+  const start = { type: 'event_msg', timestamp, payload: { type: 'task_started' } };
+  const call = { type: 'response_item', timestamp, payload: { type: 'function_call', name: 'shell', arguments: '{"command":["npm","test"]}' } };
+  const done = { type: 'event_msg', timestamp, payload: { type: 'task_complete' } };
+  assert.equal(codexEvents([start, call]).working, true);
+  assert.equal(codexEvents([start, call]).events[0].text, 'shell: npm test');
+  assert.equal(codexEvents([start, call, done]).working, false);
+});
+
+test('Terminals: own commands are listed, agent commands are not, reused ids are not parents', () => {
+  const p = (pid, ppid, name, cmd = name, start = pid) => ({ pid, ppid, name, cmd, start });
+  const got = findTerminals([
+    p(1, 0, 'Code.exe'), p(2, 1, 'powershell.exe'), p(3, 2, 'node.exe', 'node server.js --token abc123'), p(4, 1, 'powershell.exe'),
+    p(5, 1, 'powershell.exe'), p(6, 5, 'claude.exe'), p(7, 6, 'bash.exe'), p(8, 7, 'python.exe'), p(9, 4, 'notepad.exe', 'notepad', 3),
+  ]);
+  assert.deepEqual(got.commands.map((c) => c.command), ['node server.js --token [hidden]']);
+  assert.equal(got.idle, 1);
+});
+
+test('Terminal names give the shell, its number and the app around it', () => {
+  const p = (pid, ppid, name, start = pid) => ({ pid, ppid, name, start });
+  const list = [p(1, 0, 'Code.exe'), p(2, 1, 'powershell.exe'), p(3, 2, 'claude.exe'), p(5, 9, 'cmd.exe'), p(6, 5, 'node.exe'), p(7, 8, 'claude.exe')];
+  assert.equal(terminalOf(3, list), 'PowerShell 2 in VS Code');
+  assert.equal(terminalOf(6, list), 'Command Prompt 5');
+  assert.equal(terminalOf(7, list), null);
+});
+
+test('A recent answer counts as done; an old, interrupted or running session does not', () => {
+  const of = (status, minutes, kind) => withDone({ status, since: Date.now() - minutes * 60_000, events: [{ kind }] }).status;
+  assert.deepEqual([of('idle', 5, 'says'), of('idle', 50, 'says'), of('idle', 5, 'you'), of('working', 5, 'says')], ['done', 'idle', 'idle', 'working']);
+  assert.equal(withDone({ status: 'idle', since: Date.now(), events: [] }).status, 'idle');
+});
+
+test('Secrets are hidden and the closest editor window is chosen', () => {
+  assert.equal(hideSecrets('curl -H "Authorization: Bearer abc.def" https://me:pw@x.io API_KEY=zzz'), 'curl -H "Authorization: Bearer [hidden]" https://me:[hidden]@x.io API_KEY=[hidden]');
+  assert.equal(windowFor('C:\\Work\\app\\api', ['c:\\work', 'c:\\Work\\app', 'c:\\work\\ap']), 'c:\\Work\\app');
+  assert.equal(windowFor('C:\\Other', ['c:\\work']), 'C:\\Other');
+});
+
+test('Live list: open sessions with running subagents and recent Codex threads', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-live-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'claude');
+  process.env.CODEX_HOME = path.join(dir, 'codex');
+  const write = (name, ...rows) => {
+    const f = path.join(dir, name);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n'));
+  };
+  const say = { type: 'assistant', timestamp, message: { model: 'm', content: [{ type: 'text', text: 'Hi' }] } };
+  write('claude/sessions/1.json', { pid: process.pid, sessionId: 's1', cwd: '/w/app', status: 'busy', name: 'Build', startedAt: 1 });
+  write('claude/sessions/2.json', { pid: 2 ** 30, sessionId: 's2', cwd: '/w/app', status: 'busy', startedAt: 1 });
+  write('claude/projects/p/s1.jsonl', say);
+  write('claude/projects/p/s1/subagents/agent-a.jsonl', say);
+  write('claude/projects/p/s1/subagents/agent-a.meta.json', { description: 'Search docs' });
+  write('claude/projects/p/s1/subagents/agent-b.jsonl', say);
+  write('claude/projects/p/s1/subagents/agent-b.meta.json', { description: 'Done one', finished: true });
+  write('codex/sessions/2026/r.jsonl', { type: 'session_meta', payload: { id: 'c1', cwd: '/w/site' } }, { type: 'event_msg', timestamp, payload: { type: 'task_started' } });
+  const { sessions } = await readLive();
+  assert.deepEqual(sessions.map((s) => [s.provider, s.status, s.project]).sort(), [['claude', 'working', 'app'], ['codex', 'working', 'site']]);
+  assert.deepEqual(sessions.find((s) => s.provider === 'claude').agents.map((a) => a.title), ['Search docs']);
+});

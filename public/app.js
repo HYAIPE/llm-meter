@@ -1,0 +1,315 @@
+const $ = (id) => document.getElementById(id);
+const NAMES = { claude: 'Claude', codex: 'Codex' };
+const PROVIDERS = ['claude', 'codex'];
+const PAGE = 25;
+let sessions = [];
+let shown = PAGE;
+
+// Builds elements with textContent only, so text from the logs is never treated as HTML.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k === 'class' ? (el.className = v) : el.setAttribute(k, v);
+  el.append(...kids.filter((k) => k != null));
+  return el;
+}
+function s(tag, props, text) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(props)) el.setAttribute(k, v);
+  if (text != null) el.textContent = text;
+  return el;
+}
+const short = (v) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
+const full = (v) => v.toLocaleString('en');
+const key = (p) => h('span', { class: `key bg-${p}` });
+const dayDate = (day) => new Date(`${day}T12:00:00`);
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayText = (day) => dayDate(day).toLocaleDateString([], { month: 'short', day: 'numeric' });
+const count = (u) => u.input + u.cacheWrite + u.output + ($('metric').value === 'total' ? u.cacheRead : 0);
+
+function until(ms) {
+  const m = Math.max(0, Math.round((ms - Date.now()) / 60000));
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+
+function drawQuota(data) {
+  const found = PROVIDERS.filter((p) => !data[p].missing);
+  $('quota').replaceChildren(...(found.length ? found : PROVIDERS).map((p) => {
+    const q = data[p];
+    const card = h('div', { class: 'card' },
+      h('div', { class: 'row head' }, h('h2', {}, key(p), NAMES[p], q.plan ? ` ${q.plan[0].toUpperCase()}${q.plan.slice(1)}` : ''),
+        q.updatedAt ? h('span', { class: 'muted' }, `Checked ${new Date(q.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`) : null));
+    for (const w of q.windows) {
+      const over = w.resetsAt && w.resetsAt < Date.now();
+      const elapsed = w.resetsAt && !over ? 100 - ((w.resetsAt - Date.now()) / (w.minutes * 60000)) * 100 : null;
+      const used = Math.round(w.used);
+      const level = over ? null : used >= 90 ? 'critical' : used >= 75 ? 'warning' : null;
+      const fill = h('div', { class: `fill bg-${p}` });
+      fill.style.width = `${Math.min(100, w.used)}%`;
+      const meter = h('div', { class: 'meter', role: 'meter', 'aria-label': `${NAMES[p]} ${w.label} limit used`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': used }, fill);
+      if (elapsed >= 0 && elapsed <= 100 && elapsed !== null) {
+        const now = h('div', { class: 'now', title: `${Math.round(elapsed)}% of this window has passed` });
+        now.style.left = `${elapsed}%`;
+        meter.append(now);
+      }
+      card.append(h('div', { class: 'limit' },
+        h('div', { class: 'row' }, h('span', {}, w.label), h('strong', {}, `${used}% used`)),
+        meter,
+        h('div', { class: 'row muted' },
+          h('span', {}, over ? 'This window has reset' : w.resetsAt ? `Resets in ${until(w.resetsAt)}` : 'Starts with your next message'),
+          level ? h('span', { class: `badge ${level}` }, used >= 100 ? 'Limit reached' : level === 'critical' ? 'Almost out' : 'Running low')
+            : elapsed !== null ? h('span', {}, `${Math.round(elapsed)}% of time passed`) : null)));
+    }
+    if (q.error) card.append(h('p', { class: 'error' }, q.error));
+    else if (!q.windows.length) card.append(h('p', { class: 'muted' }, 'No limits reported.'));
+    return card;
+  }));
+}
+
+function table(cols, rows) {
+  if (!rows.length) return h('p', { class: 'muted' }, 'Nothing in this range.');
+  return h('table', {},
+    h('thead', {}, h('tr', {}, ...cols.map(([name, num]) => h('th', { class: num ? 'num' : '', scope: 'col' }, name)))),
+    h('tbody', {}, ...rows.map((r) => h('tr', {}, ...r.map((c, i) =>
+      h('td', { class: cols[i][1] ? 'num' : cols[i][2] ?? '' }, ...(Array.isArray(c) ? c : [c])))))));
+}
+
+function selected() {
+  const days = Number($('range').value);
+  const provider = $('provider').value;
+  const from = new Date();
+  from.setDate(from.getDate() - days + 1);
+  const first = days ? isoDay(from) : '';
+  return sessions.filter((x) => !provider || x.provider === provider)
+    .map((x) => ({ ...x, use: x.use.filter((u) => u.day >= first) }))
+    .filter((x) => x.use.length)
+    .map((x) => ({ ...x, tokens: x.use.reduce((a, u) => a + count(u), 0) }));
+}
+
+function buckets(list) {
+  const days = Number($('range').value);
+  const used = list.flatMap((x) => x.use.map((u) => u.day)).sort();
+  const start = new Date();
+  start.setHours(12, 0, 0, 0);
+  if (days) start.setDate(start.getDate() - days + 1);
+  else if (used.length) start.setTime(dayDate(used[0]).getTime());
+  const today = isoDay(new Date());
+  const span = (dayDate(today) - start) / 864e5;
+  const step = span > 92 ? 7 : 1;
+  const out = [];
+  const slotOf = new Map();
+  for (const d = start; isoDay(d) <= today; d.setDate(d.getDate() + 1)) {
+    if (out.length === 0 || out.at(-1).size === step) out.push({ day: isoDay(d), size: 0, claude: 0, codex: 0 });
+    out.at(-1).size++;
+    slotOf.set(isoDay(d), out.at(-1));
+  }
+  for (const x of list) for (const u of x.use) { const b = slotOf.get(u.day); if (b) b[x.provider] += count(u); }
+  return { rows: out, weekly: step === 7 };
+}
+
+function niceMax(v) {
+  const p = 10 ** Math.floor(Math.log10(v || 1));
+  return [1, 2, 4, 5, 10].find((m) => m * p >= v) * p;
+}
+
+function drawChart(list) {
+  const { rows, weekly } = buckets(list);
+  $('chart-title').textContent = weekly ? 'Tokens per week' : 'Tokens per day';
+  const active = PROVIDERS.filter((p) => !$('provider').value || $('provider').value === p);
+  $('legend').replaceChildren(...(active.length > 1 ? active.map((p) => h('span', {}, key(p), NAMES[p])) : []));
+  const label = (b) => (weekly ? `Week of ${dayText(b.day)}` : dayText(b.day));
+  $('chart-table').replaceChildren(table([[weekly ? 'Week' : 'Day'], ...active.map((p) => [NAMES[p], true])],
+    [...rows].reverse().map((b) => [label(b), ...active.map((p) => full(b[p]))])));
+
+  const W = Math.max(320, $('chart').clientWidth), H = 240, L = 48, B = 24, T = 10;
+  const max = niceMax(Math.max(...rows.map((b) => b.claude + b.codex)));
+  const y = (v) => H - B - (v / max) * (H - B - T);
+  const slot = (W - L) / rows.length;
+  const bar = Math.max(1, Math.min(24, slot - 2));
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': `${$('chart-title').textContent}. The same numbers are in the table below.` });
+  for (const f of [0, 0.25, 0.5, 0.75, 1]) {
+    svg.append(s('line', { class: f ? 'grid' : 'axis', x1: L, x2: W, y1: y(max * f), y2: y(max * f) }),
+      s('text', { x: L - 8, y: y(max * f) + 4, 'text-anchor': 'end' }, short(max * f)));
+  }
+  const every = Math.ceil(64 / slot);
+  rows.forEach((b, i) => {
+    const mid = L + slot * (i + 0.5);
+    let base = 0;
+    const present = active.filter((p) => b[p] > 0);
+    present.forEach((p, j) => {
+      const top = y(base + b[p]);
+      const height = Math.max(1, y(base) - top - (j ? 2 : 0));
+      const r = j === present.length - 1 ? Math.min(4, bar / 2, height) : 0;
+      const x = mid - bar / 2;
+      svg.append(s('path', { class: p, d: `M${x} ${top + height}V${top + r}q0 ${-r} ${r} ${-r}h${bar - 2 * r}q${r} 0 ${r} ${r}V${top + height}Z` }));
+      base += b[p];
+    });
+    if ((rows.length - 1 - i) % every === 0 && mid > L + 20) {
+      const last = i === rows.length - 1;
+      svg.append(s('text', { x: last ? Math.min(W, mid + 20) : mid, y: H - 6, 'text-anchor': last ? 'end' : 'middle' }, dayText(b.day)));
+    }
+    const hit = s('rect', { class: 'hit', x: L + slot * i, y: T, width: slot, height: H - B - T, tabindex: 0, 'aria-label': `${label(b)}: ${active.map((p) => `${NAMES[p]} ${full(b[p])}`).join(', ')}` });
+    const show = () => {
+      const tip = $('tip');
+      tip.replaceChildren(h('strong', {}, label(b)), ...active.map((p) => h('div', {}, h('span', {}, key(p), NAMES[p]), h('span', {}, full(b[p])))));
+      tip.hidden = false;
+      const box = hit.getBoundingClientRect();
+      const left = box.right + 8 + tip.offsetWidth > innerWidth ? box.left - tip.offsetWidth - 8 : box.right + 8;
+      tip.style.left = `${Math.max(4, left)}px`;
+      tip.style.top = `${box.top + 10}px`;
+    };
+    for (const e of ['pointerenter', 'focus']) hit.addEventListener(e, show);
+    for (const e of ['pointerleave', 'blur']) hit.addEventListener(e, () => { $('tip').hidden = true; });
+    svg.append(hit);
+  });
+  $('chart').replaceChildren(svg);
+}
+
+function group(list, nameOf) {
+  const out = new Map();
+  for (const x of list) for (const u of x.use) {
+    const name = nameOf(x, u);
+    const g = out.get(name) ?? { name, providers: new Set(), sessions: new Set(), tokens: 0, output: 0 };
+    g.providers.add(x.provider); g.sessions.add(x.id); g.tokens += count(u); g.output += u.output;
+    out.set(name, g);
+  }
+  return [...out.values()].sort((a, b) => b.tokens - a.tokens);
+}
+
+function drawSessions(list) {
+  const q = $('search').value.trim().toLowerCase();
+  const hits = list.filter((x) => !q || `${x.title ?? ''} ${x.project}`.toLowerCase().includes(q));
+  const when = (ms) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  $('sessions').replaceChildren(table([['Session', false, 'title'], ['Models'], ['Last active'], ['Responses', true], ['Output', true], ['Tokens', true]],
+    hits.slice(0, shown).map((x) => [
+      [h('div', {}, key(x.provider), x.title ?? 'Untitled'), h('div', { class: 'muted' }, `${NAMES[x.provider]}, ${x.project}`)],
+      [...new Set(x.use.map((u) => u.model))].join(', '), when(x.end),
+      full(x.use.reduce((a, u) => a + u.responses, 0)), short(x.use.reduce((a, u) => a + u.output, 0)), short(x.tokens),
+    ])));
+  $('more').hidden = hits.length <= shown;
+}
+
+function draw() {
+  const list = selected();
+  const sum = (f) => list.reduce((a, x) => a + x.use.reduce((b, u) => b + f(u), 0), 0);
+  const read = sum((u) => u.cacheRead);
+  const input = sum((u) => u.input + u.cacheWrite) + read;
+  $('tiles').replaceChildren(...[
+    ['Tokens, without cache reads', short(sum((u) => u.input + u.cacheWrite + u.output))],
+    ['Output tokens', short(sum((u) => u.output))],
+    ['Cache reads', short(read)],
+    ['Input served from cache', input ? `${Math.round((read / input) * 100)}%` : '–'],
+    ['Sessions', full(list.length)],
+  ].map(([name, v]) => h('div', { class: 'card tile' }, h('span', { class: 'muted' }, name), h('b', {}, v))));
+  drawChart(list);
+  const cols = (name) => [[name], ['Sessions', true], ['Output', true], ['Tokens', true]];
+  const row = (g) => [[...[...g.providers].sort().map(key), g.name], full(g.sessions.size), short(g.output), short(g.tokens)];
+  $('models').replaceChildren(table(cols('Model'), group(list, (x, u) => u.model).map(row)));
+  $('projects').replaceChildren(table(cols('Project'), group(list, (x) => x.project).slice(0, 12).map(row)));
+  drawSessions(list);
+}
+
+// ---- Running now ----
+
+const STATUS = { waiting: ['▲', 'Needs you'], working: ['●', 'Working'], background: ['◐', 'Background command'], done: ['✓', 'Done'], idle: ['○', 'Idle'] };
+const KINDS = { you: 'you', says: 'reply', does: 'run', error: 'error' };
+const cards = new Map(); // kept between updates so open feeds, focus and scrolling survive
+
+function ago(ms) {
+  const m = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+  return m < 1 ? 'under 1m' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+const editorLink = (folder) => `vscode://file/${folder.replaceAll('\\', '/').split('/').map((p, i) => (i ? encodeURIComponent(p) : p)).join('/')}`;
+const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+
+function newCard(x) {
+  const c = { status: h('span'), title: h('strong'), meta: h('span', { class: 'muted' }), now: h('div', { class: 'now-line' }), agents: h('ul', { class: 'agents' }), feed: h('div', { class: 'feed', tabindex: 0, role: 'log', 'aria-label': 'Recent activity', hidden: '' }), feedKey: '' };
+  c.toggle = h('button', { type: 'button', 'aria-expanded': 'false' }, 'Show activity');
+  c.toggle.addEventListener('click', () => {
+    c.feed.hidden = !c.feed.hidden;
+    c.toggle.setAttribute('aria-expanded', String(!c.feed.hidden));
+    c.toggle.textContent = c.feed.hidden ? 'Show activity' : 'Hide activity';
+    c.feed.scrollTop = c.feed.scrollHeight;
+  });
+  c.root = h('article', { class: 'live' },
+    h('div', { class: 'live-head' }, h('div', { class: 'live-title' }, h('div', {}, c.status, ' ', c.title), c.meta),
+      h('div', { class: 'live-actions' }, c.toggle, x.window ? h('a', { href: editorLink(x.window) }, 'Open in VS Code') : null)),
+    c.now, c.agents, c.feed);
+  return c;
+}
+
+function updateCard(c, x) {
+  const [mark, name] = STATUS[x.status];
+  c.status.className = `state ${x.status}`;
+  if (c.shown !== x.status) {
+    c.shown = x.status;
+    c.status.replaceChildren(h('span', { class: 'mark' }, mark), ` ${name}`);
+  }
+  setText(c.title, x.title ?? 'New session');
+  setText(c.meta, [NAMES[x.provider], x.project, x.terminal, x.model, x.status === 'done' ? `finished ${ago(x.since)} ago` : `${x.status === 'idle' ? 'idle' : 'for'} ${ago(x.since)}`].filter(Boolean).join(' · '));
+  const last = x.events.filter((e) => e.kind !== 'you').at(-1);
+  setText(c.now, x.waitingFor ? `Waiting for: ${x.waitingFor}` : last?.text ?? '');
+  c.agents.replaceChildren(...x.agents.map((a) => h('li', {}, h('span', { class: 'state working' }, h('span', { class: 'mark' }, '●')), ` ${a.title}`,
+    h('span', { class: 'muted' }, ` · ${[a.model, ago(a.startedAt)].filter(Boolean).join(' · ')}${a.activity ? ` · ${a.activity.text}` : ''}`))));
+  const key = JSON.stringify(x.events.at(-1) ?? null) + x.events.length;
+  if (key === c.feedKey) return;
+  c.feedKey = key;
+  const atEnd = c.feed.scrollHeight - c.feed.scrollTop - c.feed.clientHeight < 30;
+  c.feed.replaceChildren(...(x.events.length ? x.events.map((e) => h('div', { class: `line ${e.kind}` },
+    h('time', {}, new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('b', {}, KINDS[e.kind]), h('span', {}, e.text)))
+    : [h('p', { class: 'muted' }, 'Nothing yet.')]));
+  if (atEnd) c.feed.scrollTop = c.feed.scrollHeight;
+}
+
+function drawLive({ sessions: list, terminals, scanned }) {
+  const count = (st) => list.filter((x) => x.status === st).length;
+  const agents = list.reduce((a, x) => a + x.agents.length, 0);
+  setText($('live-count'), [count('waiting') && `${count('waiting')} need${count('waiting') === 1 ? 's' : ''} you`, `${count('working')} working`, agents && `${agents} subagent${agents > 1 ? 's' : ''}`,
+    count('background') && `${count('background')} in background`, count('done') && `${count('done')} done`, `${count('idle')} idle`].filter(Boolean).join(', '));
+  const keys = new Set(list.map((x) => x.key));
+  for (const [k, c] of cards) if (!keys.has(k)) { c.root.remove(); cards.delete(k); }
+  if (!list.length) $('live').replaceChildren(h('p', { class: 'muted' }, 'No Claude or Codex sessions are open.'));
+  else {
+    for (const el of [...$('live').children]) if (el.tagName === 'P') el.remove();
+    list.forEach((x, i) => {
+      if (!cards.has(x.key)) cards.set(x.key, newCard(x));
+      const c = cards.get(x.key);
+      updateCard(c, x);
+      if ($('live').children[i] !== c.root) $('live').insertBefore(c.root, $('live').children[i] ?? null);
+    });
+  }
+  const rows = terminals.commands.map((t) => [t.name, t.command, ago(t.startedAt)]);
+  $('terminals').replaceChildren(h('h3', {}, 'Other terminals'),
+    !scanned ? h('p', { class: 'muted' }, 'Checking…') : rows.length ? h('div', { class: 'scroll' }, table([['Program'], ['Command', false, 'title'], ['Running for', true]], rows)) : h('p', { class: 'muted' }, 'No commands running.'),
+    ...(terminals.idle ? [h('p', { class: 'muted' }, `${terminals.idle} more terminal${terminals.idle > 1 ? 's' : ''} open with nothing running.`)] : []));
+}
+
+async function pollLive() {
+  if (!document.hidden) await get('/api/live').then(drawLive).catch(() => setText($('live-count'), 'Not updating. Is the server still running?'));
+  setTimeout(pollLive, 3000);
+}
+pollLive();
+
+async function get(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+async function load(force) {
+  $('refresh').disabled = true;
+  const fail = (id) => () => $(id).replaceChildren(h('p', {}, 'Could not reach the dashboard server. Check that its window is still open, then press Refresh.'));
+  await Promise.all([
+    get(`/api/quota${force ? '?force' : ''}`).then(drawQuota).catch(fail('quota')),
+    get('/api/sessions').then((d) => { sessions = d; draw(); }).catch(fail('chart')),
+  ]);
+  $('refresh').disabled = false;
+}
+
+for (const id of ['range', 'provider', 'metric']) $(id).addEventListener('change', () => { shown = PAGE; draw(); });
+$('search').addEventListener('input', () => { shown = PAGE; drawSessions(selected()); });
+$('more').addEventListener('click', () => { shown += PAGE; drawSessions(selected()); });
+$('refresh').addEventListener('click', () => load(true));
+addEventListener('resize', () => sessions.length && drawChart(selected()));
+setInterval(() => { if (!document.hidden) load(false); }, 60_000);
+load(false);

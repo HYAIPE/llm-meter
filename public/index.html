@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Meter</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>LLM Meter</h1>
+  <button id="refresh" type="button">Refresh</button>
+</header>
+<main>
+  <section aria-label="Rate limits"><div id="quota" class="two"><p class="muted">Checking limits…</p></div></section>
+
+  <section class="card" aria-label="Running now">
+    <div class="head"><h2>Running now</h2><span id="live-count" class="muted" role="status"></span></div>
+    <div id="live"><p class="muted">Looking for sessions…</p></div>
+    <div id="terminals"></div>
+  </section>
+
+  <div class="filters">
+    <label>Range
+      <select id="range">
+        <option value="7">Last 7 days</option>
+        <option value="30" selected>Last 30 days</option>
+        <option value="90">Last 90 days</option>
+        <option value="0">All time</option>
+      </select></label>
+    <label>Tool
+      <select id="provider">
+        <option value="">Claude and Codex</option>
+        <option value="claude">Claude</option>
+        <option value="codex">Codex</option>
+      </select></label>
+    <label>Count
+      <select id="metric">
+        <option value="fresh">Tokens, without cache reads</option>
+        <option value="total">All tokens</option>
+      </select></label>
+  </div>
+
+  <section id="tiles" class="tiles" aria-label="Totals"></section>
+
+  <section class="card">
+    <div class="head"><h2 id="chart-title">Tokens per day</h2><div id="legend" class="legend"></div></div>
+    <div id="chart"><p class="muted">Reading your session logs…</p></div>
+    <details><summary>Show as table</summary><div id="chart-table" class="scroll"></div></details>
+  </section>
+
+  <div class="two">
+    <section class="card"><h2>Models</h2><div id="models" class="scroll"></div></section>
+    <section class="card"><h2>Projects</h2><div id="projects" class="scroll"></div></section>
+  </div>
+
+  <section class="card">
+    <div class="head"><h2>Sessions</h2><input id="search" type="search" placeholder="Search title or project" aria-label="Search sessions"></div>
+    <div id="sessions" class="scroll"></div>
+    <button id="more" type="button" hidden>Show more</button>
+  </section>
+</main>
+<div id="tip" role="status" hidden></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
