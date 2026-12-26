@@ -62,7 +62,8 @@ class Widget : Window
     DateTime serverStarted;
     const int Line = 0, Panel = 1, Sidebar = 2;
     int mode = Panel;
-    bool opened; // the last click went to a session, so a second one must not change the view
+    bool opened; // the last click did something, so a second one must not change the view
+    readonly HashSet<string> folded = new HashSet<string>(); // tools whose limits are hidden
     bool loading, liveLoading, liveFailed, sidebarOnLeft;
     Live live;
     string liveJson;
@@ -232,10 +233,20 @@ class Widget : Window
     {
         bool stale = (p.Error != null || problem != null) && p.Limits.Count > 0;
         var name = Text(p.Name.ToLowerInvariant() + (stale ? " (old)" : ""), 11.5, FontWeights.Bold, 255);
+        bool hide = folded.Contains(p.Name);
+        var header = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Tag = p, Background = Brushes.Transparent, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left,
+            ToolTip = hide ? "Click to show the limits" : "Click to hide the limits", // see OnPress
+        };
+        header.Children.Add(name);
+        header.Children.Add(Arrow(hide));
+        if (hide && p.Limits.Count > 0) header.Children.Add(Text(NextReset(p), 11.5, FontWeights.Normal, 195));
         if (mode == Line)
         {
-            name.Margin = new Thickness(gap ? 18 : 0, 0, 0, 0);
-            content.Children.Add(name);
+            header.Margin = new Thickness(gap ? 18 : 0, 0, 0, 0);
+            content.Children.Add(header);
+            if (hide) return;
             foreach (var l in p.Limits)
             {
                 var label = Text(ShortLabel(l), 11.5, FontWeights.Normal, 195);
@@ -249,8 +260,9 @@ class Widget : Window
             }
             return;
         }
-        name.Margin = new Thickness(0, gap ? 10 : 0, 0, 1);
-        content.Children.Add(name);
+        header.Margin = new Thickness(0, gap ? 10 : 0, 0, 1);
+        content.Children.Add(header);
+        if (hide) return;
         if (p.Limits.Count == 0) content.Children.Add(Note(p.Error ?? "no limits reported"));
         foreach (var l in p.Limits)
         {
@@ -266,6 +278,25 @@ class Widget : Window
             row.Children.Add(Cell(Until(l), 54, 195, TextAlignment.Right));
             content.Children.Add(row);
         }
+    }
+
+    // Points down while the limits are shown, and right while they are hidden.
+    static UIElement Arrow(bool right)
+    {
+        return new System.Windows.Shapes.Polygon
+        {
+            Points = right ? new PointCollection { new Point(1, 0), new Point(6, 3.5), new Point(1, 7) } : new PointCollection { new Point(0, 1), new Point(7, 1), new Point(3.5, 6) },
+            Width = 7, Height = 7, Fill = White(195), Margin = new Thickness(7, 1, 7, 0), VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    // The limit that keeps a tool from working, or else the shortest one.
+    static string NextReset(Provider p)
+    {
+        var l = p.Limits.Where(x => x.Used >= 100 && !IsOver(x)).OrderByDescending(x => x.ResetsAt).FirstOrDefault() ?? p.Limits.OrderBy(x => x.Minutes).First();
+        if (IsOver(l)) return ShortLabel(l) + " has reset";
+        if (!l.ResetsAt.HasValue) return ShortLabel(l) + " " + Percent(l);
+        return ShortLabel(l) + " resets in " + Until(l);
     }
 
     // ---- What is running ----
@@ -806,14 +837,24 @@ class Widget : Window
     }
 
     // The session drawn at the clicked spot. Its details in the sidebar count too, unless only the title should.
-    static Session SessionAt(object clicked, bool titleOnly)
+    static Session SessionAt(object clicked, bool titleOnly) { return TagAt<Session>(clicked, titleOnly); }
+
+    static T TagAt<T>(object clicked, bool titleOnly) where T : class
     {
         for (var el = clicked as DependencyObject; el != null; el = el is Visual ? VisualTreeHelper.GetParent(el) : LogicalTreeHelper.GetParent(el))
         {
             var panel = el as Panel;
-            if (panel != null && panel.Tag is Session && (!titleOnly || panel is DockPanel)) return (Session)panel.Tag;
+            if (panel != null && panel.Tag is T && (!titleOnly || panel is DockPanel)) return (T)panel.Tag;
         }
         return null;
+    }
+
+    void Fold(string name)
+    {
+        opened = true;
+        if (!folded.Remove(name)) folded.Add(name);
+        Draw();
+        SaveSettings();
     }
 
     // ---- Renaming ----
@@ -900,9 +941,15 @@ class Widget : Window
         if (e.ClickCount > 2 || Mouse.LeftButton != MouseButtonState.Pressed) return;
         double left = Left, top = Top;
         var session = SessionAt(e.OriginalSource, true);
+        var tool = TagAt<Provider>(e.OriginalSource, false);
         string folder = session == null ? null : session.Window;
         DragMove(); // returns when the button is released
-        if (left == Left && top == Top) { if (folder != null) ShowEditor(folder); return; }
+        if (left == Left && top == Top)
+        {
+            if (folder != null) ShowEditor(folder);
+            else if (tool != null) Fold(tool.Name);
+            return;
+        }
         if (mode == Sidebar)
         {
             var area = WorkArea();
@@ -955,6 +1002,7 @@ class Widget : Window
             anchorX = Convert.ToDouble(s["left"]);
             anchorY = Convert.ToDouble(s["top"]);
             tintLevel = Math.Max(0, Math.Min(2, Convert.ToInt32(s["tint"])));
+            if (s.ContainsKey("folded")) foreach (var name in (System.Collections.IEnumerable)s["folded"]) folded.Add((string)name);
             if (!s.ContainsKey("mode")) return; // saved by an earlier version
             anchorRight = (bool)s["right"];
             anchorBottom = (bool)s["bottom"];
@@ -974,7 +1022,7 @@ class Widget : Window
                 Directory.CreateDirectory(DataDir);
                 File.WriteAllText(SettingsFile, new JavaScriptSerializer().Serialize(new
                 {
-                    left = anchorX, top = anchorY, right = anchorRight, bottom = anchorBottom, mode = mode, tint = tintLevel, sidebarOnLeft = sidebarOnLeft,
+                    left = anchorX, top = anchorY, right = anchorRight, bottom = anchorBottom, mode = mode, tint = tintLevel, sidebarOnLeft = sidebarOnLeft, folded = folded.ToArray(),
                 }));
             }
             catch (IOException) { }

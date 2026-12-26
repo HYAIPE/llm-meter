@@ -39,6 +39,7 @@ This has been helping me keep track of my coding agents. Maybe it helps you too.
 | 🟢 **Live status** | Which agents are working, done, idle or waiting for you |
 | 📌 **Always on top** | A see-through widget: one line, a panel or a sidebar |
 | 🪟 **One click** | Click a session to bring up its VS Code window |
+| 🔽 **Fold away** | Used up Codex? Hide its bars and just see when it resets |
 | 📝 **Your own names** | Right-click a session to rename it, so you know what is what |
 | 📈 **History** | Tokens per day, model and project, with a searchable list of sessions |
 
@@ -98,6 +99,7 @@ To undo it, run `setup-claude.bat --remove`. If you move this folder, run the se
 | **Double-click** | Steps through one line, panel and sidebar |
 | **Drag** | Moves it anywhere; the sidebar docks to the nearest side of the screen |
 | **Click a session's name** | Brings up its VS Code window, or opens the folder if there is none |
+| **Click the arrow next to Claude or Codex** | Hides its limits and only shows when they reset. Click again to bring them back |
 | **Right-click a session** | Rename it, or go back to its original name. Only LLM Meter shows the new name |
 | **Right-click** | Dashboard, refresh, view, glass tint, "Start with Windows" and close |
 
@@ -134,8 +136,8 @@ when you hover over the terminal's tab.
 Everything stays on your computer. The server only accepts connections from it, there is no tracking, and this project never
 reads your Claude or Codex login. The only thing that goes online is Codex itself, when it is asked for your limits.
 
-`data/` holds token counts, session titles, the names you give them, and folder paths. The activity feed shows parts of your conversations but saves
-nothing. It hides common forms of passwords and keys, though it cannot recognize every secret.
+`data/` holds token counts, session titles, the names you give them, and folder paths. The activity feed shows parts of
+your conversations but saves nothing. It hides common forms of passwords and keys, though it cannot recognize every secret.
 
 ---
 
