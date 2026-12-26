@@ -1,0 +1,25 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        node: [20, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+      - name: Build the widget
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File widget/build.ps1
+      - name: Start the widget and check that its server answers
+        run: |
+          $widget = Start-Process "widget/LLM Meter.exe" -PassThru
+          Start-Sleep 10
+          if ($widget.HasExited) { throw 'The widget closed.' }
+          Invoke-RestMethod http://127.0.0.1:4517/api/quota | ConvertTo-Json -Depth 5
+          Stop-Process $widget
