@@ -126,3 +126,14 @@ test('Setup keeps other settings, never replaces a status line, and can be undon
   x.write('claude/settings.json', '{broken');
   assert.match(run(), /not valid JSON/);
 });
+
+test('Codex: threads it started itself count toward the session they belong to', async (t) => {
+  const x = setup(t);
+  x.write('codex/sessions/2026/a.jsonl', meta('a') + total(100, 60, 10));
+  x.write('codex/sessions/2026/b.jsonl', line({ type: 'session_meta', payload: { id: 'b', session_id: 'a', parent_thread_id: 'a', cwd: '/work/demo' } }) + total(50, 0, 5));
+  const store = new LogStore(x.data);
+  await store.scan();
+  const got = store.sessions();
+  assert.equal(got.length, 1);
+  assert.deepEqual(sum(got[0]), { responses: 2, input: 90, cacheRead: 60, output: 15 });
+});

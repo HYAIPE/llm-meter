@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeEvents, codexEvents, findTerminals, hideSecrets, readLive, terminalOf, windowFor, withDone } from '../lib/live.mjs';
+import { claudeEvents, codexEvents, findTerminals, hideSecrets, nestThreads, readLive, terminalOf, windowFor, withDone } from '../lib/live.mjs';
 import { readNames, withNames } from '../lib/names.mjs';
 
 const timestamp = '2026-12-25T18:00:00Z';
@@ -109,6 +109,8 @@ test('Codex: a long turn still counts as working when Windows shows an old file 
     ...Array.from({ length: 20 }, () => [call(5), output]).flat(), call(1)].map((o) => `${JSON.stringify(o)}\n`).join(''));
   const threeHoursAgo = new Date(Date.now() - 180 * 60_000);
   fs.utimesSync(file, threeHoursAgo, threeHoursAgo);
+  // Codex checks its own risky actions in a thread nobody opened.
+  fs.writeFileSync(path.join(dir, 'codex/sessions/guardian.jsonl'), [{ type: 'session_meta', payload: { id: 'g', session_id: 'long', parent_thread_id: 'long', cwd: '/w/site', source: { subagent: { other: 'guardian' } } } }, call(1)].map((o) => JSON.stringify(o)).join('\n'));
   await new Promise((r) => setTimeout(r, 1600)); // the last answer is shared for a moment
   const { sessions } = await readLive({ scan: false });
   assert.deepEqual(sessions.map((s) => [s.id, s.status, s.since]), [['long', 'working', Date.parse(started)]]);
@@ -123,4 +125,10 @@ test('Names given in the widget replace titles and keep the original', async (t)
   assert.deepEqual(withNames(list, await readNames(dir)), [{ provider: 'claude', id: 'a', title: 'Shop', originalTitle: 'first prompt' }, list[1]]);
   fs.writeFileSync(path.join(dir, 'names.json'), '{broken');
   assert.deepEqual(await readNames(dir), {});
+});
+
+test('Codex: threads it started itself go under their session', () => {
+  const thread = (id, parent, status) => ({ id, parent, status, title: null, model: 'm', since: 1, startedAt: 1, events: [], agents: [] });
+  const list = nestThreads([thread('main', null, 'working'), thread('helper', 'main', 'working'), thread('finished', 'main', 'idle'), thread('orphan', 'gone', 'idle')]);
+  assert.deepEqual(list.map((s) => [s.id, s.agents.map((a) => a.id)]), [['main', ['helper']], ['orphan', []]]);
 });
