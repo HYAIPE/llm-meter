@@ -97,6 +97,7 @@ To undo it, run `setup-claude.bat --remove`. If you move this folder, run the se
 | **Double-click** | Steps through one line, panel and sidebar |
 | **Drag** | Moves it anywhere; the sidebar docks to the nearest side of the screen |
 | **Click a session's name** | Brings up its VS Code window, or opens the folder if there is none |
+| **Right-click a session** | Rename it, or go back to its original name. Only LLM Meter shows the new name |
 | **Right-click** | Dashboard, refresh, view, glass tint, "Start with Windows" and close |
 
 ### What the squares mean
@@ -132,7 +133,7 @@ when you hover over the terminal's tab.
 Everything stays on your computer. The server only accepts connections from it, there is no tracking, and this project never
 reads your Claude or Codex login. The only thing that goes online is Codex itself, when it is asked for your limits.
 
-`data/` holds token counts, session titles and folder paths. The activity feed shows parts of your conversations but saves
+`data/` holds token counts, session titles, the names you give them, and folder paths. The activity feed shows parts of your conversations but saves
 nothing. It hides common forms of passwords and keys, though it cannot recognize every secret.
 
 ---
@@ -164,6 +165,7 @@ nothing. It hides common forms of passwords and keys, though it cannot recognize
 | `server.mjs` | Local web server |
 | `lib/logs.mjs` | Token usage from the Claude and Codex logs |
 | `lib/live.mjs` | Open sessions, subagents and terminals |
+| `lib/names.mjs` | Names you give your sessions |
 | `lib/quota.mjs` | Plan limits |
 | `lib/statusline.mjs`, `lib/setup.mjs` | Gets the limits from Claude Code |
 | `public/` | Dashboard page |

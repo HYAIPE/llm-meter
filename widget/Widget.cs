@@ -28,6 +28,7 @@ class Provider { public string Name; public string Error; public bool Missing; p
 class Agent { public string Title, Step; public double Since; }
 class Session
 {
+    public string Id, OriginalTitle; // the original title is only set when the session was renamed
     public string Provider, Status, Title, Folder, Window, Terminal, Model, Step;
     public double Since;
     public List<Agent> Agents = new List<Agent>();
@@ -49,6 +50,7 @@ class Widget : Window
     static readonly string Url = "http://127.0.0.1:" + Port;
     static readonly string DataDir = Environment.GetEnvironmentVariable("LLM_METER_DATA") ?? Path.Combine(Root, "data");
     static readonly string SettingsFile = Path.Combine(DataDir, "widget.json");
+    static readonly string NamesFile = Path.Combine(DataDir, "names.json");
     static readonly string StartupLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "LLM Meter.lnk");
 
     readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(40) };
@@ -365,7 +367,7 @@ class Widget : Window
     }
 
     // A mark, a title that shrinks to fit, and something on the right.
-    static UIElement TitleRow(string status, string title, UIElement right, byte alpha, double top, string folder = null)
+    static UIElement TitleRow(string status, string title, UIElement right, byte alpha, double top, Session session = null)
     {
         var row = new DockPanel { Margin = new Thickness(0, top, 0, 0), Background = Brushes.Transparent };
         var mark = Mark(status);
@@ -376,13 +378,13 @@ class Widget : Window
         var name = Text(title, 11.5, FontWeights.Normal, alpha);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         name.ToolTip = title;
-        if (folder != null)
+        row.Tag = session; // for renaming, and for opening its window, see OnPress
+        if (session != null && session.Window != null)
         {
-            row.Tag = folder; // makes the row clickable, see OnPress
             row.Cursor = Cursors.Hand;
             row.MouseEnter += delegate { name.TextDecorations = TextDecorations.Underline; };
             row.MouseLeave += delegate { name.TextDecorations = null; };
-            name.ToolTip = title + "\nClick to go to its VS Code window";
+            name.ToolTip = title + "\nClick to go to its VS Code window, right-click to rename";
         }
         row.Children.Add(name);
         return row;
@@ -421,7 +423,7 @@ class Widget : Window
         var active = live.Sessions.Where(x => x.Status != "idle").ToList();
         foreach (var x in active.Take(5))
         {
-            var row = (FrameworkElement)TitleRow(x.Status, x.Title, Time(x.Since), 255, 4, x.Window);
+            var row = (FrameworkElement)TitleRow(x.Status, x.Title, Time(x.Since), 255, 4, x);
             row.Width = 250; // lines up with the limit rows
             row.HorizontalAlignment = HorizontalAlignment.Left;
             content.Children.Add(row);
@@ -450,23 +452,25 @@ class Widget : Window
         foreach (var x in live.Sessions)
         {
             bool idle = x.Status == "idle";
+            var block = new StackPanel { Tag = x, Background = Brushes.Transparent }; // right-click works anywhere on it
             content.Children.Add(new Border { Height = 1, Background = White(0x22), Margin = new Thickness(0, 10, 0, 0) });
-            content.Children.Add(TitleRow(x.Status, x.Title, Text(x.Window == null ? "" : "  open", 11.5, FontWeights.Normal, 195), idle ? (byte)215 : (byte)255, 9, x.Window));
+            content.Children.Add(block);
+            block.Children.Add(TitleRow(x.Status, x.Title, Text(x.Window == null ? "" : "  open", 11.5, FontWeights.Normal, 195), idle ? (byte)215 : (byte)255, 9, x));
             var state = Paragraph("", 195, 2);
             state.Inlines.Add(new System.Windows.Documents.Run(StatusName(x.Status)) { Foreground = StatusColor(x.Status) });
             state.Inlines.Add(new System.Windows.Documents.Run(" " + Ago(x.Since) + ", " + x.Provider + (x.Model == null ? "" : " " + x.Model.Replace("claude-", ""))));
-            content.Children.Add(state);
+            block.Children.Add(state);
             var folder = Paragraph(x.Folder, 195, 2);
             folder.ToolTip = x.Folder;
-            content.Children.Add(folder);
-            if (x.Terminal != null) content.Children.Add(Paragraph(x.Terminal, 195, 1));
-            if (!idle && !string.IsNullOrEmpty(x.Step)) { var step = Paragraph("> " + x.Step, 255, 3); step.ToolTip = Tip(x.Step); content.Children.Add(step); }
+            block.Children.Add(folder);
+            if (x.Terminal != null) block.Children.Add(Paragraph(x.Terminal, 195, 1));
+            if (!idle && !string.IsNullOrEmpty(x.Step)) { var step = Paragraph("> " + x.Step, 255, 3); step.ToolTip = Tip(x.Step); block.Children.Add(step); }
             foreach (var a in x.Agents)
             {
                 var row = (FrameworkElement)TitleRow("working", a.Title, Time(a.Since), 255, 5);
                 row.Margin = new Thickness(16, 5, 0, 0);
-                content.Children.Add(row);
-                if (!string.IsNullOrEmpty(a.Step)) { var step = Paragraph("> " + a.Step, 195, 2); step.Margin = new Thickness(32, 2, 0, 0); content.Children.Add(step); }
+                block.Children.Add(row);
+                if (!string.IsNullOrEmpty(a.Step)) { var step = Paragraph("> " + a.Step, 195, 2); step.Margin = new Thickness(32, 2, 0, 0); block.Children.Add(step); }
             }
         }
         content.Children.Add(Heading("other terminals", 20));
@@ -618,6 +622,7 @@ class Widget : Window
             var waiting = Str(x, "waitingFor");
             var s = new Session
             {
+                Id = Str(x, "id"), OriginalTitle = x.ContainsKey("originalTitle") ? Str(x, "originalTitle") ?? "new session" : null,
                 Provider = Str(x, "provider"), Status = Str(x, "status"), Title = Str(x, "title") ?? "new session", Folder = Str(x, "cwd") ?? "",
                 Window = Str(x, "window"), Terminal = Str(x, "terminal"), Model = Str(x, "model"), Since = Convert.ToDouble(x["since"]),
                 Step = waiting != null ? "waiting for: " + waiting : last == null ? null : Str(last, "text"),
@@ -694,6 +699,17 @@ class Widget : Window
             item.Click += delegate { act(); };
             menu.Items.Add(item);
             return item;
+        };
+        Session target = null;
+        var rename = add("Rename\u2026", delegate { Rename(target); });
+        var original = add("Use original name", delegate { SaveName(target, ""); });
+        var line = new Separator();
+        menu.Items.Add(line);
+        ContextMenuOpening += delegate(object sender, ContextMenuEventArgs e)
+        {
+            target = SessionAt(e.OriginalSource, false);
+            rename.Visibility = line.Visibility = target != null ? Visibility.Visible : Visibility.Collapsed;
+            original.Visibility = target != null && target.OriginalTitle != null ? Visibility.Visible : Visibility.Collapsed;
         };
         add("Open dashboard", delegate { Launch(Url); });
         add("Refresh now", delegate { var ignored = Refresh(true); });
@@ -789,6 +805,90 @@ class Widget : Window
         catch (Exception e) { MessageBox.Show("Could not change the startup setting.\n" + e.Message, Title); }
     }
 
+    // The session drawn at the clicked spot. Its details in the sidebar count too, unless only the title should.
+    static Session SessionAt(object clicked, bool titleOnly)
+    {
+        for (var el = clicked as DependencyObject; el != null; el = el is Visual ? VisualTreeHelper.GetParent(el) : LogicalTreeHelper.GetParent(el))
+        {
+            var panel = el as Panel;
+            if (panel != null && panel.Tag is Session && (!titleOnly || panel is DockPanel)) return (Session)panel.Tag;
+        }
+        return null;
+    }
+
+    // ---- Renaming ----
+
+    void Rename(Session s)
+    {
+        string name = AskName(s.Title);
+        if (name != null) SaveName(s, name);
+    }
+
+    // Returns null when canceled.
+    string AskName(string current)
+    {
+        var box = new TextBox
+        {
+            Text = current, MaxLength = 80, FontSize = 13, Padding = new Thickness(6, 5, 6, 5), Foreground = Brushes.White, CaretBrush = Brushes.White,
+            Background = White(0x14), BorderBrush = Blue, SelectionBrush = Blue,
+        };
+        var hint = Text("Enter to save, Esc to cancel. Empty brings back the original.", 11, FontWeights.Normal, 195);
+        hint.Margin = new Thickness(0, 7, 0, 0);
+        var body = new StackPanel { Width = 330, Margin = new Thickness(14, 10, 14, 12) };
+        var title = Text("rename", 11.5, FontWeights.Bold, 255);
+        title.Margin = new Thickness(0, 0, 0, 7);
+        body.Children.Add(title);
+        body.Children.Add(box);
+        body.Children.Add(hint);
+        var dialog = new Window
+        {
+            Owner = this, Title = "Rename session", WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight,
+            AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, Topmost = true, FontFamily = FontFamily, WindowStartupLocation = WindowStartupLocation.Manual,
+            Content = new Border { CornerRadius = new CornerRadius(4), BorderBrush = White(0x50), BorderThickness = new Thickness(1), Background = new SolidColorBrush(Color.FromRgb(0x14, 0x14, 0x14)), Child = body },
+        };
+        TextOptions.SetTextFormattingMode(dialog, TextFormattingMode.Display);
+        var area = WorkArea();
+        dialog.Left = Left; dialog.Top = Top;
+        dialog.Loaded += delegate
+        {
+            // Over the widget, but never past the edge of the screen.
+            dialog.Left = Math.Max(area.Left, Math.Min(Left + 12, area.Right - dialog.ActualWidth));
+            dialog.Top = Math.Max(area.Top, Math.Min(Top + 40, area.Bottom - dialog.ActualHeight));
+            dialog.Activate();
+            box.Focus();
+            box.SelectAll();
+        };
+        dialog.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter) { e.Handled = true; dialog.DialogResult = true; }
+            else if (e.Key == Key.Escape) { e.Handled = true; dialog.DialogResult = false; }
+        };
+        return dialog.ShowDialog() == true ? box.Text.Trim() : null;
+    }
+
+    // The server reads this file, so the dashboard shows the same names.
+    void SaveName(Session s, string name)
+    {
+        string original = s.OriginalTitle ?? s.Title;
+        bool reset = name == "" || name == original;
+        try
+        {
+            var json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var names = (File.Exists(NamesFile) ? json.Deserialize<Dictionary<string, object>>(File.ReadAllText(NamesFile)) : null) ?? new Dictionary<string, object>();
+            string key = s.Provider + ":" + s.Id;
+            if (reset) names.Remove(key); else names[key] = name;
+            Directory.CreateDirectory(DataDir);
+            string fresh = NamesFile + ".tmp";
+            File.WriteAllText(fresh, json.Serialize(names));
+            if (File.Exists(NamesFile)) File.Replace(fresh, NamesFile, null); else File.Move(fresh, NamesFile);
+        }
+        catch (Exception e) { MessageBox.Show("Could not save the name.\n" + e.Message, Title); return; }
+        // Show it now. The list may have been read again while the box was open, so look the session up.
+        foreach (var x in live.Sessions.Where(x => x.Provider == s.Provider && x.Id == s.Id)) { x.Title = reset ? original : name; x.OriginalTitle = reset ? null : original; }
+        liveJson = null;
+        Draw();
+    }
+
     void OnPress(object sender, MouseButtonEventArgs e)
     {
         if (e.ClickCount == 2)
@@ -799,9 +899,8 @@ class Widget : Window
         opened = false;
         if (e.ClickCount > 2 || Mouse.LeftButton != MouseButtonState.Pressed) return;
         double left = Left, top = Top;
-        string folder = null;
-        for (var el = e.OriginalSource as DependencyObject; el != null && folder == null; el = el is Visual ? VisualTreeHelper.GetParent(el) : LogicalTreeHelper.GetParent(el))
-            if (el is DockPanel) folder = ((DockPanel)el).Tag as string;
+        var session = SessionAt(e.OriginalSource, true);
+        string folder = session == null ? null : session.Window;
         DragMove(); // returns when the button is released
         if (left == Left && top == Top) { if (folder != null) ShowEditor(folder); return; }
         if (mode == Sidebar)

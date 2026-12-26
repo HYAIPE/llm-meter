@@ -5,12 +5,14 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { LogStore } from './lib/logs.mjs';
 import { readLive } from './lib/live.mjs';
+import { readNames, withNames } from './lib/names.mjs';
 import { QuotaStore } from './lib/quota.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT) || 4517;
 const url = `http://localhost:${port}`;
-const logs = new LogStore(process.env.LLM_METER_DATA || path.join(root, 'data'));
+const dataDir = process.env.LLM_METER_DATA || path.join(root, 'data');
+const logs = new LogStore(dataDir);
 const quota = new QuotaStore();
 
 const files = {
@@ -38,14 +40,15 @@ const server = http.createServer(async (req, res) => {
       return reply(200, 'application/json', JSON.stringify(await quota.get(searchParams.has('force'))));
     }
     if (pathname === '/api/live') {
-      const live = await readLive({ scan: searchParams.get('scan') !== '0' });
+      const found = await readLive({ scan: searchParams.get('scan') !== '0' });
+      const live = { ...found, sessions: withNames(found.sessions, await readNames(dataDir)) };
       // The widget only needs each session's latest step.
       const body = searchParams.has('brief') ? { ...live, sessions: live.sessions.map((s) => ({ ...s, events: s.events.filter((e) => e.kind !== 'you').slice(-1) })) } : live;
       return reply(200, 'application/json', JSON.stringify(body));
     }
     if (pathname === '/api/sessions') {
       await logs.scan();
-      return reply(200, 'application/json', JSON.stringify(logs.sessions()));
+      return reply(200, 'application/json', JSON.stringify(withNames(logs.sessions(), await readNames(dataDir))));
     }
     const file = files[pathname];
     if (!file) return reply(404, 'text/plain', 'Not found');

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { claudeEvents, codexEvents, findTerminals, hideSecrets, readLive, terminalOf, windowFor, withDone } from '../lib/live.mjs';
+import { readNames, withNames } from '../lib/names.mjs';
 
 const timestamp = '2026-12-25T18:00:00Z';
 
@@ -111,4 +112,15 @@ test('Codex: a long turn still counts as working when Windows shows an old file 
   await new Promise((r) => setTimeout(r, 1600)); // the last answer is shared for a moment
   const { sessions } = await readLive({ scan: false });
   assert.deepEqual(sessions.map((s) => [s.id, s.status, s.since]), [['long', 'working', Date.parse(started)]]);
+});
+
+test('Names given in the widget replace titles and keep the original', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'names-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.deepEqual(await readNames(dir), {});
+  fs.writeFileSync(path.join(dir, 'names.json'), '{"claude:a":"Shop"}');
+  const list = [{ provider: 'claude', id: 'a', title: 'first prompt' }, { provider: 'codex', id: 'a', title: 'other' }];
+  assert.deepEqual(withNames(list, await readNames(dir)), [{ provider: 'claude', id: 'a', title: 'Shop', originalTitle: 'first prompt' }, list[1]]);
+  fs.writeFileSync(path.join(dir, 'names.json'), '{broken');
+  assert.deepEqual(await readNames(dir), {});
 });
