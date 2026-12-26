@@ -68,7 +68,7 @@ You need **Windows 10 or 11**, **[Node](https://nodejs.org) 20 or newer**, and *
 | **Claude Code** | Run **`setup-claude.bat`** once. Your limits appear after Claude's next answer |
 | **Codex** | Nothing. It works automatically if the `codex` command is installed and signed in |
 
-Not signed in to Codex yet? Run `codex login` in a terminal. Only use one of the two? The widget leaves the other one out.
+Not signed in to Codex yet? Run `codex login` in a terminal. Only use one of the two? The one that is not installed is left out.
 
 **Why only Claude needs a setup:** Codex gives its limits when asked. Claude Code only passes them to a status line, so the
 setup adds one.

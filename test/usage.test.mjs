@@ -112,6 +112,11 @@ test('Setup keeps other settings, never replaces a status line, and can be undon
   const own = x.write('claude/settings.json', '{"model":"opus","statusLine":{"type":"command","command":"mine"}}');
   assert.match(run(), /Nothing changed/);
   assert.equal(JSON.parse(fs.readFileSync(own, 'utf8')).statusLine.command, 'mine');
+  // Another tool's script can have the same name.
+  const other = x.write('other/lib/statusline.mjs', 'console.log(1)').replaceAll('\\', '/');
+  x.write('claude/settings.json', JSON.stringify({ statusLine: { type: 'command', command: `node "${other}"` } }));
+  assert.match(run(), /Nothing changed/);
+  assert.match(run('--remove'), /Nothing to remove/);
   x.write('claude/settings.json', '{"model":"opus"}');
   assert.match(run(), /Done/);
   assert.match(JSON.parse(fs.readFileSync(own, 'utf8')).statusLine.command, /statusline\.mjs"$/);

@@ -80,3 +80,10 @@ test('Live list: open sessions with running subagents and recent Codex threads',
   assert.deepEqual(sessions.map((s) => [s.provider, s.status, s.project]).sort(), [['claude', 'working', 'app'], ['codex', 'working', 'site']]);
   assert.deepEqual(sessions.find((s) => s.provider === 'claude').agents.map((a) => a.title), ['Search docs']);
 });
+
+test('Hides keys but leaves normal text alone', () => {
+  for (const text of ['Count the token usage per day', 'Reset password flow is done', 'tokens: 500']) assert.equal(hideSecrets(text), text);
+  const secrets = ['mytool --token abc123', 'AKIA' + 'ABCDEFGHIJKLMNOP', 'AIza' + 'SyA1234567890abcdef', 'Bearer abcdefghijklmnop1234', 'npm_' + 'abcdefgh12345678', 'DB_PASSWORD=hunter2'];
+  for (const text of secrets) assert.match(hideSecrets(text), /\[hidden\]$/, text);
+  assert.equal(hideSecrets('a -----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY----- b'), 'a [hidden] b');
+});
