@@ -104,7 +104,7 @@ To undo it, run `setup-claude.bat --remove`. If you move this folder, run the se
 | | Status | Meaning |
 |:---:|---|---|
 | <img src="docs/icons/working.svg" width="16" height="16" alt=""> | **Working** | The agent is busy |
-| <img src="docs/icons/background.svg" width="16" height="16" alt=""> | **Background** | A background command is still running |
+| <img src="docs/icons/background.svg" width="16" height="16" alt=""> | **Background** | The agent has stopped, but a command it started is still on, such as a dev server |
 | <img src="docs/icons/done.svg" width="16" height="16" alt=""> | **Done** | Answered in the last 30 minutes |
 | <img src="docs/icons/idle.svg" width="16" height="16" alt=""> | **Idle** | Nothing happening |
 | <img src="docs/icons/needs-you.svg" width="16" height="16" alt=""> | **Needs you** | Waiting for your answer or permission |

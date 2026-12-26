@@ -212,7 +212,7 @@ function draw() {
 
 // ---- Running now ----
 
-const STATUS = { waiting: ['▲', 'Needs you'], working: ['●', 'Working'], background: ['◐', 'Background command'], done: ['✓', 'Done'], idle: ['○', 'Idle'] };
+const STATUS = { waiting: ['▲', 'Needs you'], working: ['●', 'Working'], background: ['◐', 'Idle, command still on'], done: ['✓', 'Done'], idle: ['○', 'Idle'] };
 const KINDS = { you: 'you', says: 'reply', does: 'run', error: 'error' };
 const cards = new Map(); // kept between updates so open feeds, focus and scrolling survive
 

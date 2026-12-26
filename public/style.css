@@ -73,13 +73,13 @@ h3 { font-size: 13px; margin: 18px 0 0; }
 .live-actions button { padding: 3px 9px; }
 .live a { color: var(--ink); }
 .state { font-weight: 600; white-space: nowrap; margin-right: 6px; }
-.state.working, .state.background { color: light-dark(#1757ac, #6aabf1); }
+.state.working { color: light-dark(#1757ac, #6aabf1); }
 .state.done { color: light-dark(#006c10, #53c556); }
 .state.working .mark { animation: pulse 1.2s ease-in-out infinite alternate; }
 @keyframes pulse { to { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .state.working .mark { animation: none; } }
 .state.waiting { color: light-dark(#b3261e, #ff8080); }
-.state.idle { color: light-dark(#8a5a00, #fbc34d); }
+.state.idle, .state.background { color: light-dark(#8a5a00, #fbc34d); }
 .now-line { margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agents { list-style: none; margin: 6px 0 0; padding: 0 0 0 14px; border-left: 2px solid var(--grid); }
 .agents:empty { display: none; }

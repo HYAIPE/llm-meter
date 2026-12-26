@@ -270,12 +270,12 @@ class Widget : Window
 
     static Brush StatusColor(string status)
     {
-        return status == "waiting" ? Red : status == "done" ? Green : status == "idle" ? Yellow : Blue;
+        return status == "waiting" ? Red : status == "done" ? Green : status == "working" ? Blue : Yellow;
     }
 
     static string StatusName(string status)
     {
-        return status == "waiting" ? "needs you" : status == "background" ? "background command" : status;
+        return status == "waiting" ? "needs you" : status == "background" ? "idle, command still on" : status;
     }
 
     // The shape differs too, so the status does not depend on color alone.
@@ -398,11 +398,18 @@ class Widget : Window
     void DrawRunningLine()
     {
         if (live == null) return;
-        int waiting = live.Count("waiting"), active = live.Count("working") + live.Count("background"), done = live.Count("done");
-        var first = Mark(waiting > 0 ? "waiting" : active > 0 ? "working" : done > 0 ? "done" : "idle");
+        int waiting = live.Count("waiting"), working = live.Count("working"), background = live.Count("background"), done = live.Count("done"), idle = live.Count("idle");
+        var first = Mark(waiting > 0 ? "waiting" : working > 0 ? "working" : done > 0 ? "done" : background > 0 ? "background" : "idle");
         ((FrameworkElement)first).Margin = new Thickness(18, 0, 6, 0);
         content.Children.Add(first);
-        var t = Text((waiting > 0 ? NeedYou(waiting) + ", " : "") + active + " running" + (done > 0 ? ", " + done + " done" : ""), 11.5, FontWeights.Normal, 255);
+        // Only agents that are busy count as working. A finished one can leave a command on, such as a dev server.
+        var parts = new List<string>();
+        if (waiting > 0) parts.Add(NeedYou(waiting));
+        if (working > 0) parts.Add(working + " working");
+        if (done > 0) parts.Add(done + " done");
+        if (background > 0) parts.Add(background + " background");
+        if (parts.Count == 0) parts.Add(idle > 0 ? idle + " idle" : "nothing open");
+        var t = Text(string.Join(", ", parts), 11.5, FontWeights.Normal, 255);
         if (waiting > 0) t.Foreground = Red;
         content.Children.Add(t);
     }
