@@ -25,6 +25,7 @@ test('Codex feed tracks whether a turn is still running', () => {
   assert.equal(codexEvents([start, call]).working, true);
   assert.equal(codexEvents([start, call]).events[0].text, 'shell: npm test');
   assert.equal(codexEvents([start, call, done]).working, false);
+  assert.equal(codexEvents([call]).working, true); // the start is too far back to see
 });
 
 test('Terminals: own commands are listed, agent commands are not, reused ids are not parents', () => {
@@ -86,4 +87,28 @@ test('Hides keys but leaves normal text alone', () => {
   const secrets = ['mytool --token abc123', 'AKIA' + 'ABCDEFGHIJKLMNOP', 'AIza' + 'SyA1234567890abcdef', 'Bearer abcdefghijklmnop1234', 'npm_' + 'abcdefgh12345678', 'DB_PASSWORD=hunter2'];
   for (const text of secrets) assert.match(hideSecrets(text), /\[hidden\]$/, text);
   assert.equal(hideSecrets('a -----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY----- b'), 'a [hidden] b');
+});
+
+test('Codex: a long turn still counts as working when Windows shows an old file time', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-'));
+  const old = [process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME];
+  process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'claude');
+  process.env.CODEX_HOME = path.join(dir, 'codex');
+  t.after(() => {
+    ['CLAUDE_CONFIG_DIR', 'CODEX_HOME'].forEach((name, i) => { if (old[i] === undefined) delete process.env[name]; else process.env[name] = old[i]; });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const call = (min) => ({ type: 'response_item', timestamp: ago(min), payload: { type: 'function_call', name: 'shell', arguments: '{"command":"npm test"}' } });
+  const output = { type: 'response_item', timestamp: ago(5), payload: { type: 'function_call_output', output: 'x'.repeat(200_000) } };
+  const file = path.join(dir, 'codex/sessions/long.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const started = ago(170);
+  fs.writeFileSync(file, [{ type: 'session_meta', payload: { id: 'long', cwd: '/w/site' } }, { type: 'event_msg', timestamp: started, payload: { type: 'task_started' } },
+    ...Array.from({ length: 20 }, () => [call(5), output]).flat(), call(1)].map((o) => `${JSON.stringify(o)}\n`).join(''));
+  const threeHoursAgo = new Date(Date.now() - 180 * 60_000);
+  fs.utimesSync(file, threeHoursAgo, threeHoursAgo);
+  await new Promise((r) => setTimeout(r, 1600)); // the last answer is shared for a moment
+  const { sessions } = await readLive({ scan: false });
+  assert.deepEqual(sessions.map((s) => [s.id, s.status, s.since]), [['long', 'working', Date.parse(started)]]);
 });
