@@ -39,6 +39,7 @@ This has been helping me keep track of my coding agents. Maybe it helps you too.
 | 🟢 **Live status** | Which agents are working, done, idle or waiting for you |
 | 📌 **Always on top** | A see-through widget: one line, a panel or a sidebar |
 | 🪟 **One click** | Click a session to bring up its VS Code window |
+| 📝 **Your own names** | Right-click a session to rename it, so you know what is what |
 | 📈 **History** | Tokens per day, model and project, with a searchable list of sessions |
 
 **Works with**
@@ -145,7 +146,10 @@ nothing. It hides common forms of passwords and keys, though it cannot recognize
 - **Limits cover all your use,** including claude.ai, ChatGPT and other computers. The token history covers this computer.
 - **Keep the `data` folder.** Claude Code deletes old logs, after 30 days by default. Usage that was already read stays in
   `data/cache.json`.
-- **Codex** does not record which threads are open, so threads active in the last 2 hours are shown.
+- **Codex** does not record which threads are open, so threads active in the last 2 hours are shown. One that writes
+  nothing for 30 minutes shows as idle until it continues.
+- **Names you give** belong to one session and stay when you reopen it. Claude, Codex and VS Code keep their own titles.
+- **To update,** close the widget, get the new version and run `widget.bat` again. Keep your `data` folder.
 - **Log files and session statuses** are not official interfaces and can change with an update. If something goes missing,
   look in `lib/logs.mjs` or `lib/live.mjs` first.
 - **Clicking a session** works with VS Code and Cursor windows that show the folder name in their title, as they do by default.
