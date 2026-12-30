@@ -22,7 +22,7 @@ test('A status line whose script is missing could be anyone\'s, so it stays', (t
   assert.equal(read(x), text);
   assert.deepEqual(backups(x), []);
   assert.match(setup(x, '--moved'), /Done/); // only when the person says it was LLM Meter
-  assert.match(read(x), /llm-meter.*statusline\.mjs/i);
+  assert.equal(JSON.parse(read(x)).statusLine.command, `node "${path.join(root, 'lib/statusline.mjs').replaceAll('\\', '/')}"`);
 });
 
 test('A status line that was set up from another folder is recognized by the record', (t) => {
