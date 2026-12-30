@@ -4,6 +4,34 @@ const PROVIDERS = ['claude', 'codex'];
 const PAGE = 25;
 let sessions = [];
 let shown = PAGE;
+let settings = null;
+let locked = false;
+
+// The address that the widget or start.bat opens ends in a pass that works once. This tab swaps it for its own, which
+// stays in this tab only.
+let pass = sessionStorage.getItem('pass');
+if (location.hash.length > 1) {
+  const code = location.hash.slice(1);
+  history.replaceState(null, '', '/');
+  const res = await fetch('/api/session', { method: 'POST', headers: { 'x-open-code': code } }).catch(() => null);
+  if (res?.ok) sessionStorage.setItem('pass', pass = (await res.json()).pass);
+}
+addEventListener('hashchange', () => location.reload());
+
+async function ask(url, body) {
+  if (locked) throw new Error('No access');
+  const res = await fetch(url, { headers: { authorization: `Bearer ${pass}` }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
+  if (res.status === 401) lock();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+function lock() {
+  locked = true;
+  sessionStorage.removeItem('pass');
+  $('refresh').hidden = true;
+  document.querySelector('main').replaceChildren(h('section', { class: 'card' }, h('h2', {}, 'Open the dashboard from LLM Meter'),
+    h('p', {}, 'Right-click the widget and choose "Open dashboard", or run start.bat. This keeps other programs and users on this computer from reading your sessions.')));
+}
 
 // Builds elements with textContent only, so text from the logs is never treated as HTML.
 function h(tag, props = {}, ...kids) {
@@ -39,14 +67,14 @@ function drawQuota(data) {
     const q = data[p];
     const card = h('div', { class: 'card' },
       h('div', { class: 'row head' }, h('h2', {}, key(p), NAMES[p], q.plan ? ` ${q.plan[0].toUpperCase()}${q.plan.slice(1)}` : ''),
-        q.updatedAt ? h('span', { class: 'muted' }, `Checked ${new Date(q.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`) : null));
+        q.updatedAt ? h('span', { class: 'muted' }, Date.now() - q.updatedAt < 90_000 ? 'Updated just now' : `Updated ${ago(q.updatedAt)} ago`) : null));
     for (const w of q.windows) {
       const over = w.resetsAt && w.resetsAt < Date.now();
-      const elapsed = w.resetsAt && !over ? 100 - ((w.resetsAt - Date.now()) / (w.minutes * 60000)) * 100 : null;
-      const used = Math.round(w.used);
+      const elapsed = w.resetsAt && !over && w.minutes > 0 ? 100 - ((w.resetsAt - Date.now()) / (w.minutes * 60000)) * 100 : null;
+      const used = over ? 0 : Math.round(w.used); // the last number belongs to the window before
       const level = over ? null : used >= 90 ? 'critical' : used >= 75 ? 'warning' : null;
       const fill = h('div', { class: `fill bg-${p}` });
-      fill.style.width = `${Math.min(100, w.used)}%`;
+      fill.style.width = `${Math.min(100, over ? 0 : w.used)}%`;
       const meter = h('div', { class: 'meter', role: 'meter', 'aria-label': `${NAMES[p]} ${w.label} limit used`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': used }, fill);
       if (elapsed >= 0 && elapsed <= 100 && elapsed !== null) {
         const now = h('div', { class: 'now', title: `${Math.round(elapsed)}% of this window has passed` });
@@ -54,7 +82,7 @@ function drawQuota(data) {
         meter.append(now);
       }
       card.append(h('div', { class: 'limit' },
-        h('div', { class: 'row' }, h('span', {}, w.label), h('strong', {}, `${used}% used`)),
+        h('div', { class: 'row' }, h('span', {}, w.label), h('strong', {}, over ? 'Reset' : `${used}% used`)),
         meter,
         h('div', { class: 'row muted' },
           h('span', {}, over ? 'This window has reset' : w.resetsAt ? `Resets in ${until(w.resetsAt)}` : 'Starts with your next message'),
@@ -185,7 +213,8 @@ function drawSessions(list) {
     hits.slice(0, shown).map((x) => [
       [h('div', {}, key(x.provider), x.title ?? 'Untitled'), h('div', { class: 'muted' }, `${NAMES[x.provider]}, ${x.project}`)],
       [...new Set(x.use.map((u) => u.model))].join(', '), when(x.end),
-      full(x.use.reduce((a, u) => a + u.responses, 0)), short(x.use.reduce((a, u) => a + u.output, 0)), short(x.tokens),
+      full(x.use.reduce((a, u) => a + u.responses, 0)), short(x.use.reduce((a, u) => a + u.output, 0)),
+      x.uncertain ? h('span', { title: 'From a deleted log that an older version read. It may be too high.' }, `≤ ${short(x.tokens)}`) : short(x.tokens),
     ])));
   $('more').hidden = hits.length <= shown;
 }
@@ -245,6 +274,7 @@ function updateCard(c, x) {
   if (c.shown !== x.status) {
     c.shown = x.status;
     c.status.replaceChildren(h('span', { class: 'mark' }, mark), ` ${name}`);
+    if (x.provider === 'codex') c.status.title = 'Worked out from its log, since Codex does not report this';
   }
   setText(c.title, x.title ?? 'New session');
   setText(c.meta, [NAMES[x.provider], x.project, x.terminal, x.model, x.status === 'done' ? `finished ${ago(x.since)} ago` : `${x.status === 'idle' ? 'idle' : 'for'} ${ago(x.since)}`].filter(Boolean).join(' · '));
@@ -252,17 +282,20 @@ function updateCard(c, x) {
   setText(c.now, x.waitingFor ? `Waiting for: ${x.waitingFor}` : last?.text ?? '');
   c.agents.replaceChildren(...x.agents.map((a) => h('li', {}, h('span', { class: 'state working' }, h('span', { class: 'mark' }, '●')), ` ${a.title}`,
     h('span', { class: 'muted' }, ` · ${[a.model, ago(a.startedAt)].filter(Boolean).join(' · ')}${a.activity ? ` · ${a.activity.text}` : ''}`))));
+  c.toggle.hidden = settings?.show !== 'all';
+  if (c.toggle.hidden) c.feed.hidden = true;
   const key = JSON.stringify(x.events.at(-1) ?? null) + x.events.length;
   if (key === c.feedKey) return;
   c.feedKey = key;
   const atEnd = c.feed.scrollHeight - c.feed.scrollTop - c.feed.clientHeight < 30;
   c.feed.replaceChildren(...(x.events.length ? x.events.map((e) => h('div', { class: `line ${e.kind}` },
-    h('time', {}, new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('b', {}, KINDS[e.kind]), h('span', {}, e.text)))
+    h('time', {}, new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })), h('b', {}, KINDS[e.kind]), h('span', {}, e.text ?? '')))
     : [h('p', { class: 'muted' }, 'Nothing yet.')]));
   if (atEnd) c.feed.scrollTop = c.feed.scrollHeight;
 }
 
-function drawLive({ sessions: list, terminals, scanned }) {
+function drawLive({ sessions: list, terminals, scanned, show }) {
+  if (settings && settings.show !== show) { settings.show = show; drawSettings(); } // changed in the widget
   const count = (st) => list.filter((x) => x.status === st).length;
   const agents = list.reduce((a, x) => a + x.agents.length, 0);
   setText($('live-count'), [count('waiting') && `${count('waiting')} need${count('waiting') === 1 ? 's' : ''} you`, `${count('working')} working`, agents && `${agents} subagent${agents > 1 ? 's' : ''}`,
@@ -286,22 +319,41 @@ function drawLive({ sessions: list, terminals, scanned }) {
 }
 
 async function pollLive() {
-  if (!document.hidden) await get('/api/live').then(drawLive).catch(() => setText($('live-count'), 'Not updating. Is the server still running?'));
+  if (locked) return;
+  if (!document.hidden) await ask('/api/live').then(drawLive).catch(() => setText($('live-count'), 'Not updating. Is the server still running?'));
   setTimeout(pollLive, 3000);
 }
-pollLive();
 
-async function get(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+// ---- Settings ----
+
+function drawSettings() {
+  $('show').value = settings.show;
+  $('keep').value = settings.keepDays;
+  if ($('keep').selectedIndex < 0) { $('keep').append(h('option', { value: settings.keepDays }, `${settings.keepDays} days`)); $('keep').value = settings.keepDays; }
+  if (document.activeElement !== $('exclude')) $('exclude').value = settings.exclude.join('\n');
 }
+async function save(change) {
+  try { settings = await ask('/api/settings', change); setText($('saved'), 'Saved'); drawSettings(); } catch { setText($('saved'), 'Could not save. Is the server still running?'); return; }
+  load(false);
+}
+$('show').addEventListener('change', () => save({ show: $('show').value }));
+$('keep').addEventListener('change', () => {
+  const days = Number($('keep').value);
+  if (!days || confirm(`Delete saved usage older than ${days} days, now and from now on? This cannot be undone.`)) save({ keepDays: days }); else drawSettings();
+});
+$('exclude').addEventListener('change', () => save({ exclude: $('exclude').value.split('\n') }));
+$('clear').addEventListener('click', async () => {
+  if (!confirm('Delete all token history saved so far, including the backup from an older version? The logs of Claude Code and Codex stay. This cannot be undone.')) return;
+  try { await ask('/api/clear', {}); setText($('saved'), 'History cleared'); } catch { setText($('saved'), 'Could not clear the history.'); }
+  load(false);
+});
 async function load(force) {
+  if (locked) return;
   $('refresh').disabled = true;
-  const fail = (id) => () => $(id).replaceChildren(h('p', {}, 'Could not reach the dashboard server. Check that its window is still open, then press Refresh.'));
+  const fail = (id) => () => $(id)?.replaceChildren(h('p', {}, 'Could not reach the dashboard server. Check that its window is still open, then press Refresh.'));
   await Promise.all([
-    get(`/api/quota${force ? '?force' : ''}`).then(drawQuota).catch(fail('quota')),
-    get('/api/sessions').then((d) => { sessions = d; draw(); }).catch(fail('chart')),
+    ask(`/api/quota${force ? '?force' : ''}`).then(drawQuota).catch(fail('quota')),
+    ask('/api/sessions').then((d) => { sessions = d; draw(); }).catch(fail('chart')),
   ]);
   $('refresh').disabled = false;
 }
@@ -312,4 +364,10 @@ $('more').addEventListener('click', () => { shown += PAGE; drawSessions(selected
 $('refresh').addEventListener('click', () => load(true));
 addEventListener('resize', () => sessions.length && drawChart(selected()));
 setInterval(() => { if (!document.hidden) load(false); }, 60_000);
-load(false);
+
+if (!pass) lock();
+else {
+  await ask('/api/settings').then((x) => { settings = x; drawSettings(); }).catch(() => {});
+  load(false);
+  pollLive();
+}
