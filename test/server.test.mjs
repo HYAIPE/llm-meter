@@ -5,8 +5,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { check, getKey, prove, readKey, sign } from '../lib/access.mjs';
-import { freePort, sandbox, snapshot, startServer } from './helpers.mjs';
+import { pathToFileURL } from 'node:url';
+import { check, getKey, keyIsPrivate, prove, readKey, sign } from '../lib/access.mjs';
+import { freePort, root, sandbox, snapshot, startServer } from './helpers.mjs';
 
 const now = () => new Date().toISOString();
 const usage = { input_tokens: 100, cached_input_tokens: 60, output_tokens: 10 };
@@ -340,18 +341,118 @@ test('A key is made once, and a damaged one is replaced', (t) => {
   assert.equal(check(next, pass.slice(0, -1) + (pass.endsWith('0') ? '1' : '0'), 'use'), null);
 });
 
-test('Only this user can open the key, whatever the folder allows', { skip: process.platform !== 'win32' }, async (t) => {
+// ---- Who can open the key ----
+
+const onWindows = { skip: process.platform !== 'win32' };
+const icacls = (...args) => spawnSync(path.join(process.env.SystemRoot, 'System32', 'icacls.exe'), args, { encoding: 'utf8' }).stdout;
+const rights = (f) => icacls(f).split('\n').filter((l) => /:\(/.test(l));
+// What Windows itself says that the built-in guest account may do with each file. It takes part in no other way.
+const guestCan = (...files) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'test/access.ps1'), ...files], { encoding: 'utf8' }).stdout.trim().split(/\r?\n/);
+const EVERYONE = '*S-1-1-0', GUESTS = '*S-1-5-32-546';
+const OLD_KEY = 'ab'.repeat(32);
+
+test('Only this user can open the key, whatever the folder or the key itself allowed before', onWindows, async (t) => {
+  const cases = {
+    'nothing special': () => {},
+    'the folder lets everyone in': (dir) => icacls(dir, '/grant', `${EVERYONE}:(OI)(CI)R`),
+    'the key lets guests read': (dir, key) => icacls(key, '/grant', `${GUESTS}:R`),
+    'the key is locked but lets guests read': (dir, key) => { icacls(key, '/inheritance:r', '/grant:r', `${process.env.USERNAME}:F`); icacls(key, '/grant', `${GUESTS}:R`); },
+    'the key lets everyone change it': (dir, key) => icacls(key, '/grant', `${EVERYONE}:F`),
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, open]) => {
+    const x = sandbox(t);
+    const dir = x.at('data'), file = x.at('data/access.key');
+    fs.mkdirSync(dir);
+    x.write('data/access.key', OLD_KEY);
+    x.write('data/other.txt', 'x');
+    open(dir, file);
+    const others = [rights(dir), rights(x.at('data/other.txt'))];
+    const { port, output } = await startServer(t, x);
+    assert.equal(rights(file).length, 3, `${name}: this user, Windows and administrators`);
+    assert.ok(rights(file).every((l) => !l.includes('(I)')) && keyIsPrivate(dir), name);
+    const key = readKey(dir);
+    assert.notEqual(key.toString('hex'), OLD_KEY, `${name}: others could have read the old one`);
+    assert.equal((await ask(port, '/api/settings', { headers: { authorization: `Bearer ${sign(Buffer.from(OLD_KEY, 'hex'), 'use')}` } })).status, 401);
+    const answer = await ask(port, '/api/settings', { headers: { authorization: `Bearer ${sign(key, 'use')}` } });
+    assert.deepEqual(Object.keys(answer.json()).sort(), ['exclude', 'historyFrom', 'keepDays', 'show']);
+    assert.doesNotMatch(output(), /Warning/);
+    assert.deepEqual([rights(dir), rights(x.at('data/other.txt'))], others, `${name}: nothing else changes`);
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.startsWith('access')), ['access.key'], `${name}: nothing is left over`);
+    assert.deepEqual(getKey(dir), key, `${name}: a private key stays`);
+  }));
+});
+
+test('Windows itself refuses another account', onWindows, (t) => {
   const x = sandbox(t);
-  const icacls = (...args) => spawnSync(path.join(process.env.SystemRoot, 'System32', 'icacls.exe'), args, { encoding: 'utf8' }).stdout;
-  fs.mkdirSync(x.at('data'));
-  icacls(x.at('data'), '/grant', '*S-1-1-0:(OI)(CI)R'); // everyone
-  fs.writeFileSync(x.at('data/access.key'), 'ab'.repeat(32)); // from before keys were locked
-  x.write('data/other.txt', '');
-  const { port } = await startServer(t, x);
-  const rights = (f) => icacls(x.at(f)).split('\n').filter((l) => /:\(/.test(l));
-  assert.ok(rights('data/other.txt').length > 3 && rights('data/other.txt').every((l) => l.includes('(I)')));
-  assert.equal(rights('data/access.key').length, 3, 'this user, Windows and administrators');
-  assert.ok(rights('data/access.key').every((l) => !l.includes('(I)')));
-  const key = readKey(x.at('data'));
-  assert.equal((await ask(port, '/api/settings', { headers: { authorization: `Bearer ${sign(key, 'use')}` } })).status, 200);
+  const dir = x.at('data');
+  x.write('data/control.txt', 'x');
+  x.write('data/access.key', OLD_KEY);
+  for (const f of ['control.txt', 'access.key']) icacls(path.join(dir, f), '/grant', `${GUESTS}:R`);
+  const files = [path.join(dir, 'control.txt'), path.join(dir, 'access.key')];
+  assert.deepEqual(guestCan(...files), ['read', 'read'], 'before');
+  getKey(dir);
+  assert.deepEqual(guestCan(...files), ['read', 'nothing'], 'after');
+});
+
+test('A key that cannot be protected is not said to be', { skip: process.getuid?.() === 0 && 'root may do everything' }, async (t) => {
+  const x = sandbox(t);
+  x.write('data/access.key', OLD_KEY);
+  if (process.platform === 'win32') {
+    // Without icacls, nothing can be locked or checked, as on a drive without permissions.
+    icacls(x.at('data/access.key'), '/grant', `${GUESTS}:R`);
+    const without = x.write('bin/without.mjs', "import cp from 'node:child_process';import { syncBuiltinESMExports } from 'node:module';const run = cp.spawnSync;cp.spawnSync = (f, ...a) => (/icacls/.test(f) ? { status: 1 } : run(f, ...a));syncBuiltinESMExports();");
+    x.env.NODE_OPTIONS = `--import=${pathToFileURL(without)}`;
+  } else {
+    // A folder in which nothing new can be made, so the key can neither be replaced nor locked.
+    x.write('data/settings.json', { show: 'names' });
+    fs.chmodSync(x.at('data/access.key'), 0o644);
+    fs.chmodSync(x.at('data'), 0o500);
+  }
+  try {
+    const { port, output } = await startServer(t, x);
+    assert.match(output(), /Warning: other accounts/);
+    assert.doesNotMatch(output(), new RegExp(OLD_KEY));
+    const headers = { authorization: `Bearer ${sign(Buffer.from(OLD_KEY, 'hex'), 'use')}` };
+    assert.equal((await ask(port, '/api/settings', { headers })).json().exposed, true, 'the dashboard says so');
+    assert.equal((await ask(port, '/api/live?scan=0', { headers })).json().exposed, true, 'and the widget');
+    assert.equal((await ask(port, '/api/settings')).status, 401, 'a pass is still needed');
+  } finally { fs.chmodSync(x.at('data'), 0o700); } // or it could not be removed
+});
+
+test('Outside Windows, a key that others could read is replaced, too', { skip: process.platform === 'win32' }, (t) => {
+  const x = sandbox(t);
+  x.write('data/access.key', OLD_KEY);
+  fs.chmodSync(x.at('data/access.key'), 0o644);
+  assert.notEqual(getKey(x.at('data')).toString('hex'), OLD_KEY);
+  assert.ok(keyIsPrivate(x.at('data')));
+});
+
+test('Servers that start at the same moment share one key, and a second one never replaces it', async (t) => {
+  for (const start of ['no key yet', 'a key that others can read']) {
+    const x = sandbox(t);
+    if (start !== 'no key yet') {
+      x.write('data/access.key', OLD_KEY);
+      if (process.platform === 'win32') icacls(x.at('data/access.key'), '/grant', `${GUESTS}:R`); else fs.chmodSync(x.at('data/access.key'), 0o644);
+    }
+    const all = await Promise.all(Array.from({ length: 4 }, () => startServer(t, x)));
+    const headers = { authorization: `Bearer ${sign(readKey(x.at('data')), 'use')}` };
+    for (const s of all) assert.equal((await ask(s.port, '/api/settings', { headers })).status, 200, start);
+    // The same port again, after the key was opened up: the server that runs keeps working.
+    if (process.platform === 'win32') icacls(x.at('data/access.key'), '/grant', `${GUESTS}:R`); else fs.chmodSync(x.at('data/access.key'), 0o644);
+    const key = readKey(x.at('data'));
+    const again = await startServer(t, x, all[0].port);
+    assert.equal(await again.exited, 0);
+    assert.match(again.output(), /Already running/);
+    assert.deepEqual(readKey(x.at('data')), key);
+  }
+});
+
+test('A lock that a crash left behind does not stop the next start', (t) => {
+  const x = sandbox(t);
+  x.write('data/access.lock', '');
+  x.write('data/access.new/access.key', 'half');
+  fs.utimesSync(x.at('data/access.lock'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  const key = getKey(x.at('data'));
+  assert.equal(key.length, 32);
+  assert.deepEqual(fs.readdirSync(x.at('data')), ['access.key']);
 });

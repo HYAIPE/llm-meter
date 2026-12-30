@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { check, getKey, lockKey, prove, sign, useOnce } from './lib/access.mjs';
+import { check, getKey, keyIsPrivate, prove, readKey, sign, useOnce } from './lib/access.mjs';
 import { dataDir, isExcluded, oldHistory, Settings } from './lib/data.mjs';
 import { LogStore } from './lib/logs.mjs';
 import { readLive } from './lib/live.mjs';
@@ -18,8 +18,8 @@ const wanted = Number(process.env.PORT);
 const port = Number.isInteger(wanted) && wanted > 0 && wanted < 65536 ? wanted : 4517;
 const url = `http://127.0.0.1:${port}`; // not localhost, which can also lead to a program listening on ::1
 const dir = dataDir();
-const key = getKey(dir);
-lockKey(dir);
+let key; // made once the port is ours, so a second server never replaces the key of one that is running
+let exposed = false; // whether other accounts may be able to open it
 const settings = new Settings(dir);
 const logs = new LogStore(dir, () => settings.value);
 const quota = new QuotaStore();
@@ -56,7 +56,7 @@ async function readBody(req) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-const showSettings = () => ({ ...settingsView(settings.value), ...(oldHistory(dir).length ? { oldHistory: true } : {}) });
+const showSettings = () => ({ ...settingsView(settings.value), ...(exposed ? { exposed } : {}), ...(oldHistory(dir).length ? { oldHistory: true } : {}) });
 
 // Those that return a function leave the last step, which depends on the settings, until just before the answer goes out.
 // So an answer never shows more than the settings allow at that moment.
@@ -71,7 +71,7 @@ const api = {
     const names = await readNames(dir);
     return () => {
       const { show: allowed, exclude: hidden } = settings.value;
-      const live = limitView({ ...found, sessions: withNames(found.sessions.filter((s) => !isExcluded(s.cwd, hidden)), names) }, allowed);
+      const live = { ...limitView({ ...found, sessions: withNames(found.sessions.filter((s) => !isExcluded(s.cwd, hidden)), names) }, allowed), ...(exposed ? { exposed } : {}) };
       // The widget only needs each session's latest step.
       return q.has('brief') ? { ...live, sessions: live.sessions.map((s) => ({ ...s, events: s.events.filter((e) => e.kind !== 'you').slice(-1) })) } : live;
     };
@@ -161,7 +161,8 @@ server.on('error', async (err) => {
   if (err.code !== 'EADDRINUSE') throw err;
   const nonce = crypto.randomBytes(16).toString('hex');
   const answer = await fetch(`${url}/api/settings`, { headers: { 'x-llm-meter-nonce': nonce }, signal: AbortSignal.timeout(3000) }).then((r) => r.headers.get('x-llm-meter-proof'), () => null);
-  if (answer === prove(key, nonce)) {
+  key = readKey(dir); // not before the answer: the other server may have just made it
+  if (key && answer === prove(key, nonce)) {
     console.log(`Already running: ${url}`);
     openBrowser();
     return;
@@ -171,6 +172,9 @@ server.on('error', async (err) => {
 });
 // Only reachable from this computer.
 server.listen(port, '127.0.0.1', () => {
+  key = getKey(dir);
+  exposed = !keyIsPrivate(dir);
+  if (exposed) console.warn(`Warning: other accounts on this computer may be able to open ${path.join(dir, 'access.key')}, and with it see your sessions. See SECURITY.md.`);
   console.log(`LLM Meter: ${url}\nTo open the dashboard again, run start.bat again. Press Ctrl+C to stop.`);
   openBrowser();
 });

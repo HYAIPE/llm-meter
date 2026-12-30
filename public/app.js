@@ -383,6 +383,7 @@ function drawSettings() {
   $('exclude').disabled = hidden;
   $('exclude').placeholder = hidden ? `${settings.excluded} left out. To see or change them, choose something other than Private above.` : '';
   $('clear-old').hidden = !settings.oldHistory;
+  $('exposed').hidden = !settings.exposed;
 }
 // A stricter choice empties the page at once. If it cannot be saved, the page stays empty and tries again.
 async function save(change) {
