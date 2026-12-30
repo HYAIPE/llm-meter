@@ -86,7 +86,8 @@ Windows may ask whether you trust the `.bat` files. They are short, so have a lo
 It sets a [status line](https://code.claude.com/docs/en/statusline) in `~/.claude/settings.json`. Claude Code then passes
 your plan limits to a small script after each answer, which saves them for the dashboard and shows them in Claude Code.
 A status line you already have is never replaced, and the old settings are kept as `settings.json.llm-meter-backup`.
-To undo it, run `setup-claude.bat --remove`. If you move this folder, run the setup again, with `--moved` if it asks for that.
+To undo it, run `setup-claude.bat --remove`, which only removes the one it added. If you move this folder, run the setup again.
+If it cannot tell whether a status line is its own, it changes nothing, shows it to you, and asks you to add `--moved`.
 
 </details>
 
@@ -145,15 +146,18 @@ thing that goes online is Codex itself, when it is asked for your limits.
 |---|---|
 | **Everything** | Also what the agents are doing: prompts, replies and commands |
 | **Session names only** | Names, folders, models and status. This is how a new installation starts |
-| **Private** | Only projects, status and limits, for example while sharing your screen |
+| **Private** | Only projects, models, status and limits, for example while sharing your screen. Clicking a session does nothing then, because its folder is left out |
+
+A stricter choice empties the widget or page where you make it at once, and the other ones within a few seconds. Private is not
+anonymous: it still shows the names of your project folders.
 
 **Only you can read it.** Other users and websites cannot get your data from the local server, because every request needs a
-pass made with a key in your own Windows profile. Programs you run yourself could read that key, just like your Claude and
-Codex logs.
+pass made with a key that only your Windows account can open. Programs you run yourself could read that key, just like your
+Claude and Codex logs.
 
 **What is saved:** token counts, session titles, the names you give them, and folder paths, in `%LOCALAPPDATA%\LLM Meter`.
 Common forms of passwords and keys are hidden, though it cannot recognize every secret.
-[All details](docs/PRIVACY.md)
+**Clear history** in the dashboard deletes the saved usage, not the logs of Claude Code and Codex. [All details](docs/PRIVACY.md)
 
 ---
 
@@ -164,12 +168,15 @@ Common forms of passwords and keys are hidden, though it cannot recognize every 
 - **Old numbers:** hover over Claude or Codex in the widget to see when its limits were last updated.
 - **Limits cover all your use,** including claude.ai, ChatGPT and other computers. The token history covers this computer.
 - **History outlives the logs.** Claude Code deletes old logs, after 30 days by default. Usage that was already read stays.
-- **≤ before a number** means it may be too high: it comes from a deleted Codex log that version 1.0 read.
+- **≈ before a number** means it may be too high or too low: something in the Codex log could not be told apart for certain, or
+  the log is gone and an older version read it. **~ before the responses** means their number is an estimate.
+- **The numbers are what your logs say,** not a bill and not your plan's usage.
 - **Codex** does not record which threads are open, so threads active in the last 2 hours are shown. One that writes
   nothing for 30 minutes shows as idle until it continues.
 - **Names you give** belong to one session and stay when you reopen it. Claude, Codex and VS Code keep their own titles.
 - **To update,** close the widget, get the new version and run `widget.bat` again. Coming from 1.0? Your files are copied from
-  the `data` folder to `%LOCALAPPDATA%\LLM Meter`. The old folder stays until you delete it.
+  the `data` folder to `%LOCALAPPDATA%\LLM Meter`. The old folder stays until you delete it. The dashboard's settings can delete
+  just the usage in it.
 - **To uninstall,** run `setup-claude.bat --remove`, turn off "Start with Windows", close the widget, and delete this folder and
   `%LOCALAPPDATA%\LLM Meter`.
 - **"Port 4517 is used by another program":** close that program, or set the environment variable `PORT` to another number.

@@ -72,6 +72,9 @@ class Widget : Window
     bool loading, liveLoading, liveFailed, sidebarOnLeft;
     Live live;
     string liveJson;
+    static readonly string[] Levels = { "all", "names", "private" }; // from least to most strict
+    string wanted; // a choice in the Show menu that the server has not saved yet
+    int choices;
     readonly ScrollViewer scroller = new ScrollViewer();
     int tintLevel = 1;
     // The corner that stays put when the widget changes size. Only dragging moves it.
@@ -134,7 +137,7 @@ class Widget : Window
         return int.TryParse(text, out port) && port > 0 && port < 65536 ? port.ToString() : "4517";
     }
 
-    // A folder that only this Windows user can open. Files from an earlier version are copied there once.
+    // A folder in this Windows user's own profile. Files from an earlier version are copied there once.
     static string FindData()
     {
         string chosen = Environment.GetEnvironmentVariable("LLM_METER_DATA");
@@ -147,6 +150,8 @@ class Widget : Window
             Directory.CreateDirectory(fresh);
             foreach (var file in Directory.GetFiles(old)) File.Copy(file, Path.Combine(fresh, Path.GetFileName(file)));
             Directory.Move(fresh, dir);
+            // Says that this history came from there, so that the dashboard can offer to delete the old copy.
+            try { File.WriteAllText(Path.Combine(dir, "moved.json"), new JavaScriptSerializer().Serialize(new { from = old })); } catch (Exception) { }
         }
         catch (Exception)
         {
@@ -711,11 +716,24 @@ class Widget : Window
         catch (Exception) { MessageBox.Show(problem ?? "The dashboard server does not answer. Try again in a minute.", Title); }
     }
 
+    // A stricter choice empties the list at once. If it cannot be saved, the list stays empty and RefreshLive tries again.
     async Task SetShow(string value)
     {
-        try { await Ask("/api/settings", "{\"show\":\"" + value + "\"}"); }
-        catch (Exception) { MessageBox.Show("Could not save the setting. The dashboard server does not answer.", Title); return; }
+        wanted = value;
+        choices++;
+        if (live == null || Array.IndexOf(Levels, value) > Array.IndexOf(Levels, live.Show)) { live = null; liveJson = null; Draw(); }
+        if (!await SaveShow()) MessageBox.Show("Could not save the setting, because the dashboard server does not answer. The widget keeps trying.", Title);
         await RefreshLive();
+    }
+
+    async Task<bool> SaveShow()
+    {
+        string value = wanted;
+        if (value == null) return true;
+        try { await Ask("/api/settings", "{\"show\":\"" + value + "\"}"); }
+        catch (Exception) { return false; }
+        if (wanted == value) wanted = null;
+        return true;
     }
 
     async Task Refresh(bool force)
@@ -744,9 +762,20 @@ class Widget : Window
         liveLoading = true;
         bool failed = liveFailed;
         string json = null;
-        try { json = await Ask("/api/live?brief" + (mode == Sidebar ? "" : "&scan=0")); liveFailed = false; }
-        catch (Exception) { liveFailed = true; }
-        finally { liveLoading = false; }
+        int before;
+        do
+        {
+            before = choices;
+            try
+            {
+                if (!await SaveShow()) throw new HttpRequestException();
+                json = await Ask("/api/live?brief" + (mode == Sidebar ? "" : "&scan=0"));
+                liveFailed = false;
+            }
+            catch (Exception) { json = null; liveFailed = true; }
+        }
+        while (before != choices); // this answer is from before the last choice
+        liveLoading = false;
         if (json == liveJson && failed == liveFailed) return;
         if (json != null)
         {
@@ -898,10 +927,9 @@ class Widget : Window
         }
         menu.Items.Add(glass);
         var show = new MenuItem { Header = "Show" };
-        var levels = new[] { "all", "names", "private" };
         foreach (var text in new[] { "Everything", "Session names only", "Private" })
         {
-            string level = levels[show.Items.Count];
+            string level = Levels[show.Items.Count];
             var item = new MenuItem { Header = text };
             item.Click += delegate { var ignored = SetShow(level); };
             show.Items.Add(item);
@@ -915,8 +943,9 @@ class Widget : Window
             startup.IsChecked = File.Exists(StartupLink);
             for (int i = 0; i < views.Length; i++) ((MenuItem)view.Items[i]).IsChecked = i == mode;
             for (int i = 0; i < Tints.Length; i++) ((MenuItem)glass.Items[i]).IsChecked = i == tintLevel;
-            show.IsEnabled = live != null;
-            for (int i = 0; i < levels.Length; i++) ((MenuItem)show.Items[i]).IsChecked = live != null && live.Show == levels[i];
+            string now = wanted ?? (live == null ? null : live.Show);
+            show.IsEnabled = now != null;
+            for (int i = 0; i < Levels.Length; i++) ((MenuItem)show.Items[i]).IsChecked = now == Levels[i];
         };
         return menu;
     }
@@ -1071,7 +1100,7 @@ class Widget : Window
         }
         catch (Exception e) { MessageBox.Show("Could not save the name.\n" + e.Message, Title); return; }
         // Show it now. The list may have been read again while the box was open, so look the session up.
-        foreach (var x in live.Sessions.Where(x => x.Provider == s.Provider && x.Id == s.Id)) { x.Title = reset ? original : name; x.OriginalTitle = reset ? null : original; }
+        if (live != null) foreach (var x in live.Sessions.Where(x => x.Provider == s.Provider && x.Id == s.Id)) { x.Title = reset ? original : name; x.OriginalTitle = reset ? null : original; }
         liveJson = null;
         Draw();
     }

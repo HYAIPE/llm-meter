@@ -8,6 +8,6 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server.mjs --open",
-    "test": "node --test test/accounting.test.mjs test/live.test.mjs test/privacy.test.mjs test/server.test.mjs test/setup.test.mjs test/usage.test.mjs"
+    "test": "node --test test/accounting.test.mjs test/gate.test.mjs test/live.test.mjs test/privacy.test.mjs test/server.test.mjs test/setup.test.mjs test/usage.test.mjs"
   }
 }

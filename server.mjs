@@ -5,12 +5,12 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { check, getKey, prove, sign } from './lib/access.mjs';
-import { dataDir, oldDataDir, Settings } from './lib/data.mjs';
+import { check, getKey, lockKey, prove, sign, useOnce } from './lib/access.mjs';
+import { dataDir, isExcluded, oldHistory, Settings } from './lib/data.mjs';
 import { LogStore } from './lib/logs.mjs';
 import { readLive } from './lib/live.mjs';
 import { readNames, withNames } from './lib/names.mjs';
-import { limitView, historyView } from './lib/privacy.mjs';
+import { historyView, limitView, quotaView, settingsView } from './lib/privacy.mjs';
 import { QuotaStore } from './lib/quota.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -19,6 +19,7 @@ const port = Number.isInteger(wanted) && wanted > 0 && wanted < 65536 ? wanted :
 const url = `http://127.0.0.1:${port}`; // not localhost, which can also lead to a program listening on ::1
 const dir = dataDir();
 const key = getKey(dir);
+lockKey(dir);
 const settings = new Settings(dir);
 const logs = new LogStore(dir, () => settings.value);
 const quota = new QuotaStore();
@@ -26,6 +27,7 @@ const quota = new QuotaStore();
 const files = {
   '/': ['index.html', 'text/html'],
   '/app.js': ['app.js', 'text/javascript'],
+  '/gate.js': ['gate.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'],
 };
 const headers = {
@@ -43,13 +45,9 @@ async function scanLogs() {
   if (Date.now() - scannedAt > 5000) { await logs.scan(); scannedAt = Date.now(); }
 }
 
-const usedCodes = new Map();
 function openSession(code) {
   const pass = check(key, code, 'open');
-  for (const [id, until] of usedCodes) if (until < Date.now()) usedCodes.delete(id);
-  if (!pass || usedCodes.has(pass.id)) return null;
-  usedCodes.set(pass.id, pass.until);
-  return { pass: sign(key, 'use') };
+  return pass && useOnce(dir, pass) ? { pass: sign(key, 'use') } : null;
 }
 
 async function readBody(req) {
@@ -58,41 +56,59 @@ async function readBody(req) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
+const showSettings = () => ({ ...settingsView(settings.value), ...(oldHistory(dir).length ? { oldHistory: true } : {}) });
+
+// Those that return a function leave the last step, which depends on the settings, until just before the answer goes out.
+// So an answer never shows more than the settings allow at that moment.
 const api = {
-  'GET /api/quota': (q) => quota.get(q.has('force')),
+  'GET /api/quota': async (q) => {
+    const found = await quota.get(q.has('force'));
+    return () => quotaView(found, settings.value.show);
+  },
   'GET /api/live': async (q) => {
     const { show, exclude } = settings.value;
     const found = await readLive({ scan: q.get('scan') !== '0', show, exclude });
-    const live = limitView({ ...found, sessions: withNames(found.sessions, await readNames(dir)) }, show);
-    // The widget only needs each session's latest step.
-    return q.has('brief') ? { ...live, sessions: live.sessions.map((s) => ({ ...s, events: s.events.filter((e) => e.kind !== 'you').slice(-1) })) } : live;
+    const names = await readNames(dir);
+    return () => {
+      const { show: allowed, exclude: hidden } = settings.value;
+      const live = limitView({ ...found, sessions: withNames(found.sessions.filter((s) => !isExcluded(s.cwd, hidden)), names) }, allowed);
+      // The widget only needs each session's latest step.
+      return q.has('brief') ? { ...live, sessions: live.sessions.map((s) => ({ ...s, events: s.events.filter((e) => e.kind !== 'you').slice(-1) })) } : live;
+    };
   },
   'GET /api/sessions': async () => {
     await scanLogs();
-    return historyView(withNames(logs.sessions(), await readNames(dir)), settings.value.show);
+    const names = await readNames(dir);
+    return () => historyView(withNames(logs.sessions().filter((s) => !isExcluded(s.cwd, settings.value.exclude)), names), settings.value.show);
   },
-  'GET /api/settings': () => settings.value,
+  'GET /api/settings': () => showSettings,
   'POST /api/settings': async (q, body) => {
     if (!body || typeof body !== 'object') return null;
     const { show, exclude, keepDays } = body;
-    const next = settings.change(Object.fromEntries(Object.entries({ show, exclude, keepDays }).filter(([, v]) => v !== undefined)));
+    settings.change(Object.fromEntries(Object.entries({ show, exclude, keepDays }).filter(([, v]) => v !== undefined)));
     scannedAt = 0;
-    return next;
+    return showSettings;
   },
-  // Forgets the usage up to now, in every copy LLM Meter made. The logs of Claude Code and Codex are not touched.
+  // Forgets the usage up to now, in the data folder in use. Nothing outside it is touched.
   'POST /api/clear': async () => {
-    settings.change({ historyFrom: Date.now() });
-    await logs.clear();
-    for (const name of ['cache.json', 'cache.v1.json']) fs.rmSync(path.join(oldDataDir(), name), { force: true });
+    settings.change({ historyFrom: Date.now() }); // first, so that nothing comes back if the rest fails
     scannedAt = 0;
-    return { ok: true };
+    const failed = await logs.clear();
+    return { ok: !failed.length, failed };
+  },
+  // Deletes the history that version 1.0 left next to the program, if this installation copied it from there.
+  'POST /api/clear-old': () => {
+    const found = oldHistory(dir);
+    const failed = found.filter((f) => { try { fs.unlinkSync(f); return false; } catch { return true; } }).map((f) => path.basename(f));
+    return found.length ? { ok: !failed.length, failed } : null;
   },
 };
 
 const server = http.createServer(async (req, res) => {
   const proof = prove(key, req.headers['x-llm-meter-nonce']);
+  let view = {};
   const reply = (status, type, body) => {
-    res.writeHead(status, { ...headers, ...(proof ? { 'x-llm-meter-proof': proof } : {}), 'content-type': `${type}; charset=utf-8` });
+    res.writeHead(status, { ...headers, ...view, ...(proof ? { 'x-llm-meter-proof': proof } : {}), 'content-type': `${type}; charset=utf-8` });
     res.end(body);
   };
   const json = (status, value) => reply(status, 'application/json', JSON.stringify(value));
@@ -118,7 +134,9 @@ const server = http.createServer(async (req, res) => {
       return Object.keys(api).some((r) => r.endsWith(` ${pathname}`)) ? json(405, { error: 'Method not allowed' }) : json(404, { error: 'Not found' });
     }
     const answer = await api[route](searchParams, req.method === 'POST' ? await readBody(req) : null);
-    return answer ? json(200, answer) : json(400, { error: 'Not understood.' });
+    const value = typeof answer === 'function' ? answer() : answer;
+    view = { 'x-llm-meter-view': settings.version }; // see public/gate.js
+    return value ? json(200, value) : json(400, { error: 'Not understood.' });
   } catch (err) {
     console.error(err.stack?.split('\n').slice(0, 4).join('\n') ?? err);
     if (!res.headersSent) json(500, { error: 'Something went wrong. See the server window.' });

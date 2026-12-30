@@ -1,3 +1,5 @@
+import { Gate, LATE } from '/gate.js';
+
 const $ = (id) => document.getElementById(id);
 const NAMES = { claude: 'Claude', codex: 'Codex' };
 const PROVIDERS = ['claude', 'codex'];
@@ -19,12 +21,48 @@ if (location.hash.length > 1) {
 addEventListener('hashchange', () => location.reload());
 
 async function ask(url, body) {
-  if (locked) throw new Error('No access');
-  const res = await fetch(url, { headers: { authorization: `Bearer ${pass}` }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
-  if (res.status === 401) lock();
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const cover = covers;
+  const data = await gate.ask(async () => {
+    if (locked) throw new Error('No access');
+    const res = await fetch(url, { headers: { authorization: `Bearer ${pass}` }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
+    if (res.status === 401) lock();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res;
+  });
+  if (cover === covers) document.body.classList.toggle('unchecked', document.hidden);
+  return data;
 }
+
+// ---- When something else may be shown than before ----
+
+const STRICT = ['all', 'names', 'private'];
+let wanted = null; // a choice that the server has not saved yet
+let covers = 0;
+const gate = new Gate(() => { forget(); load(false); showLive(); });
+const tabs = new BroadcastChannel('llm-meter'); // other tabs with the dashboard
+
+// Empties everything that could hold a name, a folder or what an agent does. It fills again with what is allowed now.
+function forget() {
+  sessions = [];
+  shown = PAGE;
+  cards.clear();
+  for (const id of ['live', 'terminals', 'tiles', 'chart', 'chart-table', 'models', 'projects', 'sessions', 'tip', 'live-count']) $(id)?.replaceChildren();
+  $('tip').hidden = true;
+  $('search').value = '';
+  $('more').hidden = true;
+  $('exclude').value = '';
+  $('exclude').disabled = true;
+}
+tabs.onmessage = ({ data }) => {
+  if (locked) return;
+  forget();
+  if (data === 'changed') { load(false); showLive(); }
+};
+// A hidden tab does not ask for news. When it comes back, names stay covered until the server has said that nothing changed.
+document.addEventListener('visibilitychange', () => {
+  if (locked) return;
+  if (document.hidden) { covers++; document.body.classList.add('unchecked'); } else showLive();
+});
 function lock() {
   locked = true;
   sessionStorage.removeItem('pass');
@@ -205,6 +243,11 @@ function group(list, nameOf) {
   return [...out.values()].sort((a, b) => b.tokens - a.tokens);
 }
 
+function responses(x) {
+  const n = full(x.use.reduce((a, u) => a + u.responses, 0));
+  return x.use.some((u) => u.inferred) ? h('span', { title: 'An estimate: for some of these, the log only has a running total.' }, `~${n}`) : n;
+}
+
 function drawSessions(list) {
   const q = $('search').value.trim().toLowerCase();
   const hits = list.filter((x) => !q || `${x.title ?? ''} ${x.project}`.toLowerCase().includes(q));
@@ -213,8 +256,8 @@ function drawSessions(list) {
     hits.slice(0, shown).map((x) => [
       [h('div', {}, key(x.provider), x.title ?? 'Untitled'), h('div', { class: 'muted' }, `${NAMES[x.provider]}, ${x.project}`)],
       [...new Set(x.use.map((u) => u.model))].join(', '), when(x.end),
-      full(x.use.reduce((a, u) => a + u.responses, 0)), short(x.use.reduce((a, u) => a + u.output, 0)),
-      x.uncertain ? h('span', { title: 'From a deleted log that an older version read. It may be too high.' }, `≤ ${short(x.tokens)}`) : short(x.tokens),
+      responses(x), short(x.use.reduce((a, u) => a + u.output, 0)),
+      x.uncertain ? h('span', { title: 'Part of this could not be worked out for certain. It may be too high or too low.' }, `≈ ${short(x.tokens)}`) : short(x.tokens),
     ])));
   $('more').hidden = hits.length <= shown;
 }
@@ -294,8 +337,8 @@ function updateCard(c, x) {
   if (atEnd) c.feed.scrollTop = c.feed.scrollHeight;
 }
 
-function drawLive({ sessions: list, terminals, scanned, show }) {
-  if (settings && settings.show !== show) { settings.show = show; drawSettings(); } // changed in the widget
+function drawLive({ sessions: list, terminals, scanned }) {
+  if (wanted) return;
   const count = (st) => list.filter((x) => x.status === st).length;
   const agents = list.reduce((a, x) => a + x.agents.length, 0);
   setText($('live-count'), [count('waiting') && `${count('waiting')} need${count('waiting') === 1 ? 's' : ''} you`, `${count('working')} working`, agents && `${agents} subagent${agents > 1 ? 's' : ''}`,
@@ -320,40 +363,71 @@ function drawLive({ sessions: list, terminals, scanned, show }) {
 
 async function pollLive() {
   if (locked) return;
-  if (!document.hidden) await ask('/api/live').then(drawLive).catch(() => setText($('live-count'), 'Not updating. Is the server still running?'));
+  if (!document.hidden) {
+    if (wanted) await save({ show: wanted });
+    await showLive();
+  }
   setTimeout(pollLive, 3000);
 }
+const showLive = () => ask('/api/live').then(drawLive).catch((err) => { if (err !== LATE) setText($('live-count'), 'Not updating. Is the server still running?'); });
 
 // ---- Settings ----
 
 function drawSettings() {
+  if (!settings) return;
   $('show').value = settings.show;
   $('keep').value = settings.keepDays;
   if ($('keep').selectedIndex < 0) { $('keep').append(h('option', { value: settings.keepDays }, `${settings.keepDays} days`)); $('keep').value = settings.keepDays; }
-  if (document.activeElement !== $('exclude')) $('exclude').value = settings.exclude.join('\n');
+  const hidden = settings.excluded > 0; // in private, the server only says how many there are
+  if (hidden || $('exclude').disabled || document.activeElement !== $('exclude')) $('exclude').value = settings.exclude.join('\n');
+  $('exclude').disabled = hidden;
+  $('exclude').placeholder = hidden ? `${settings.excluded} left out. To see or change them, choose something other than Private above.` : '';
+  $('clear-old').hidden = !settings.oldHistory;
 }
+// A stricter choice empties the page at once. If it cannot be saved, the page stays empty and tries again.
 async function save(change) {
-  try { settings = await ask('/api/settings', change); setText($('saved'), 'Saved'); drawSettings(); } catch { setText($('saved'), 'Could not save. Is the server still running?'); return; }
-  load(false);
+  if (change.show) {
+    wanted = change.show;
+    if (STRICT.indexOf(wanted) > STRICT.indexOf(settings?.show)) { forget(); tabs.postMessage('changing'); }
+  }
+  try { settings = await ask('/api/settings', change); } catch (err) {
+    if (err !== LATE) { setText($('saved'), wanted ? 'Could not save. Nothing is shown until that works.' : 'Could not save. Is the server still running?'); return; }
+  }
+  if (change.show === wanted) wanted = null;
+  setText($('saved'), 'Saved');
+  drawSettings();
+  tabs.postMessage('changed');
+  if (change.show) { load(false); showLive(); }
 }
 $('show').addEventListener('change', () => save({ show: $('show').value }));
 $('keep').addEventListener('change', () => {
   const days = Number($('keep').value);
   if (!days || confirm(`Delete saved usage older than ${days} days, now and from now on? This cannot be undone.`)) save({ keepDays: days }); else drawSettings();
 });
-$('exclude').addEventListener('change', () => save({ exclude: $('exclude').value.split('\n') }));
+$('exclude').addEventListener('change', () => { if (!$('exclude').disabled) save({ exclude: $('exclude').value.split('\n') }); });
 $('clear').addEventListener('click', async () => {
-  if (!confirm('Delete all token history saved so far, including the backup from an older version? The logs of Claude Code and Codex stay. This cannot be undone.')) return;
-  try { await ask('/api/clear', {}); setText($('saved'), 'History cleared'); } catch { setText($('saved'), 'Could not clear the history.'); }
-  load(false);
+  if (!confirm('Delete the token history that LLM Meter has saved up to now, with its backup copies? Session names, settings, and the logs of Claude Code and Codex stay. This cannot be undone.')) return;
+  await erase('/api/clear', 'History cleared');
 });
+$('clear-old').addEventListener('click', async () => {
+  if (!confirm('Delete the token history that version 1.0 left in the "data" folder next to the program (cache.json and cache.v1.json)? It was copied when you updated. Other files there stay. This cannot be undone.')) return;
+  await erase('/api/clear-old', 'Old copy deleted');
+});
+async function erase(url, done) {
+  try {
+    const { ok, failed } = await ask(url, {});
+    setText($('saved'), ok ? done : `Could not delete ${failed.join(', ')}. It may be in use, so try again.`);
+  } catch (err) { setText($('saved'), err === LATE ? done : 'That did not work completely. Try again.'); }
+  load(false);
+}
 async function load(force) {
   if (locked) return;
   $('refresh').disabled = true;
-  const fail = (id) => () => $(id)?.replaceChildren(h('p', {}, 'Could not reach the dashboard server. Check that its window is still open, then press Refresh.'));
+  const fail = (id) => (err) => err !== LATE && $(id)?.replaceChildren(h('p', {}, 'Could not reach the dashboard server. Check that its window is still open, then press Refresh.'));
   await Promise.all([
     ask(`/api/quota${force ? '?force' : ''}`).then(drawQuota).catch(fail('quota')),
-    ask('/api/sessions').then((d) => { sessions = d; draw(); }).catch(fail('chart')),
+    ask('/api/sessions').then((d) => { if (!wanted) { sessions = d; draw(); } }).catch(fail('chart')),
+    ask('/api/settings').then((d) => { settings = d; drawSettings(); }).catch(() => {}),
   ]);
   $('refresh').disabled = false;
 }
@@ -367,7 +441,6 @@ setInterval(() => { if (!document.hidden) load(false); }, 60_000);
 
 if (!pass) lock();
 else {
-  await ask('/api/settings').then((x) => { settings = x; drawSettings(); }).catch(() => {});
   load(false);
   pollLive();
 }
