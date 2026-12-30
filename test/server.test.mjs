@@ -1,11 +1,12 @@
 // Who gets an answer from the local server, and what is in it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { check, getKey, prove, readKey, sign } from '../lib/access.mjs';
-import { freePort, sandbox, startServer } from './helpers.mjs';
+import { freePort, sandbox, snapshot, startServer } from './helpers.mjs';
 
 const now = () => new Date().toISOString();
 const usage = { input_tokens: 100, cached_input_tokens: 60, output_tokens: 10 };
@@ -89,6 +90,53 @@ test('The link that opens the dashboard works once and not for long', async (t) 
   assert.equal((await open('')).status, 401);
 });
 
+test('A used link stays used after a restart, for two servers, and when many ask at once', async (t) => {
+  const x = sandbox(t);
+  const key = getKey(x.at('data'));
+  const open = async (port, code) => (await ask(port, '/api/session', { method: 'POST', headers: { 'x-open-code': code } })).status;
+  const one = await startServer(t, x);
+  const two = await startServer(t, x);
+  const code = sign(key, 'open');
+  assert.equal(await open(one.port, code), 200);
+  assert.equal(await open(two.port, code), 401, 'the other server');
+  one.process.kill();
+  await one.exited;
+  const again = await startServer(t, x);
+  assert.equal(await open(again.port, code), 401, 'after a restart');
+  for (let round = 0; round < 5; round++) {
+    const next = sign(key, 'open');
+    const all = await Promise.all(Array.from({ length: 24 }, (_, i) => open(i % 2 ? two.port : again.port, next)));
+    assert.equal(all.filter((s) => s === 200).length, 1);
+    assert.equal(all.filter((s) => s === 401).length, 23);
+  }
+  // Close to the end of its time, and after.
+  const short = sign(key, 'open', 700);
+  const late = sign(key, 'open', 100);
+  assert.equal(await open(again.port, short), 200);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(await open(again.port, late), 401);
+  for (const odd of ['open', `open.${'9'.repeat(13)}.${'a'.repeat(32)}.${'b'.repeat(64)}`, `../../${sign(key, 'open')}`, `${sign(key, 'open')}x`, 'x'.repeat(5000)]) assert.equal(await open(again.port, odd), 401);
+  assert.equal(await open(again.port, sign(Buffer.alloc(32, 7), 'open')), 401, 'from another installation');
+  assert.doesNotMatch(again.output(), /open\.\d/);
+});
+
+test('If a used link cannot be noted, it does not work, and old notes are removed', async (t) => {
+  const x = sandbox(t);
+  const key = getKey(x.at('data'));
+  const { port } = await startServer(t, x);
+  const open = async () => (await ask(port, '/api/session', { method: 'POST', headers: { 'x-open-code': sign(key, 'open') } })).status;
+  x.write('data/used-links', 'a file where the folder should be');
+  assert.equal(await open(), 401);
+  fs.rmSync(x.at('data/used-links'));
+  const old = `${Date.now() - 600_000}-${'a'.repeat(32)}`;
+  x.write(`data/used-links/${old}`, '');
+  x.write('data/used-links/mine.txt', 'not a note');
+  assert.equal(await open(), 200);
+  const left = fs.readdirSync(x.at('data/used-links'));
+  assert.equal(left.length, 2);
+  assert.ok(left.includes('mine.txt') && !left.includes(old));
+});
+
 test('The server proves itself, and a stranger on the port is not mistaken for it', async (t) => {
   const x = sandbox(t);
   const { port } = await startServer(t, x);
@@ -165,6 +213,113 @@ test('Clearing the history removes it from the file and it does not come back', 
   assert.equal(fs.existsSync(x.at('codex/sessions/2026/a.jsonl')), true);
 });
 
+const V1 = (project) => JSON.stringify({ version: 1, files: { [`/gone/${project}.jsonl`]: { provider: 'claude', offset: 1, session: project, thread: project, cwd: `/w/${project}`, title: project, entries: { [`m-${project}`]: [Date.now() - 1000, 'model', project, 1, 0, 0, 1] } } } });
+
+test('Clearing only touches the history in the folder in use', async (t) => {
+  const x = sandbox(t);
+  fill(x);
+  x.program = x.install();
+  // Other installations, with data of their own.
+  for (const other of ['app/data', 'local/LLM Meter', 'profile2']) for (const f of ['cache.json', 'cache.v1.json', 'cache.unreadable-1.json', 'names.json']) x.write(`${other}/${f}`, `${other} ${f}`);
+  for (const f of ['cache.v1.json', 'cache.v2.json', 'cache.unreadable-1.json', 'cache.json.12.abc.tmp']) x.write(`data/${f}`, 'old usage');
+  const keep = { 'names.json': '{"codex:a":"My name"}', 'setup.json': '{}', 'widget.json': '{}', 'claude-limits.json': '{}', 'cache.mine.json': 'mine', 'notes.txt': 'mine', 'more/cache.v1.json': 'mine' };
+  for (const [f, text] of Object.entries(keep)) x.write(`data/${f}`, text);
+  fs.mkdirSync(x.at('victim'));
+  x.write('victim/cache.json', 'victim');
+  fs.symlinkSync(x.at('victim'), x.at('data/cache.v3.json'), 'junction');
+  let { port, process: p, exited } = await startServer(t, x);
+  const headers = { authorization: `Bearer ${sign(readKey(x.at('data')), 'use')}` };
+  const get = async (route) => (await ask(port, route, { headers })).json();
+  const post = (route, body) => ask(port, route, { method: 'POST', headers, body: body && JSON.stringify(body) });
+  assert.equal((await get('/api/sessions')).length, 1);
+  const others = ['app/data', 'local', 'profile2', 'victim', 'codex'];
+  const before = others.map((d) => snapshot(x.at(d)));
+
+  const cleared = await post('/api/clear');
+  assert.equal(cleared.status, 200);
+  assert.deepEqual(others.map((d) => snapshot(x.at(d))), before, 'nothing outside the data folder changed');
+  assert.deepEqual(cleared.json(), { ok: true, failed: [] });
+  const after = snapshot(x.at('data'));
+  for (const [f, text] of Object.entries(keep)) assert.equal(after[f], text, f);
+  assert.deepEqual(Object.keys(after).filter((f) => f.startsWith('cache')).sort(), ['cache.json', 'cache.mine.json']);
+  assert.doesNotMatch(after['cache.json'], /old usage/);
+  // Without a note that this history was copied from there, the old folder is not offered or touched.
+  assert.equal((await get('/api/settings')).oldHistory, undefined);
+  assert.equal((await post('/api/clear-old')).status, 400);
+  x.write('data/moved.json', JSON.stringify({ from: x.at('profile2') }));
+  assert.equal((await post('/api/clear-old')).status, 400);
+  assert.deepEqual(others.map((d) => snapshot(x.at(d))), before);
+
+  // It stays gone after a time limit was set and lifted, and after a restart.
+  assert.deepEqual(await get('/api/sessions'), []);
+  await post('/api/settings', { keepDays: 30 });
+  await post('/api/settings', { keepDays: 0 });
+  assert.deepEqual(await get('/api/sessions'), []);
+  p.kill();
+  await exited;
+  fs.rmSync(x.at('data/cache.json')); // even if every log is read again from the start
+  ({ port } = await startServer(t, x));
+  assert.deepEqual(await get('/api/sessions'), []);
+});
+
+test('The copy that version 1.0 left behind is deleted only when asked, and only if it was copied', async (t) => {
+  const x = sandbox(t);
+  x.program = x.install();
+  delete x.env.LLM_METER_DATA;
+  delete x.env.XDG_DATA_HOME;
+  x.write('app/data/cache.json', V1('shop'));
+  x.write('app/data/names.json', '{"claude:shop":"Named"}');
+  x.write('app/data/notes.txt', 'mine');
+  const { port } = await startServer(t, x);
+  const data = x.at('local/LLM Meter');
+  const headers = { authorization: `Bearer ${sign(readKey(data), 'use')}` };
+  const get = async (route) => (await ask(port, route, { headers })).json();
+  const post = (route) => ask(port, route, { method: 'POST', headers });
+  assert.equal((await get('/api/sessions'))[0].title, 'Named');
+  assert.equal((await get('/api/settings')).oldHistory, true);
+  const before = snapshot(x.at('app/data'));
+  assert.equal((await post('/api/clear')).status, 200);
+  assert.deepEqual(snapshot(x.at('app/data')), before);
+  assert.deepEqual(await get('/api/sessions'), []);
+  assert.equal((await get('/api/settings')).oldHistory, true, 'it says that there is still a copy');
+
+  // A link in its place leads somewhere else, so it is not followed.
+  fs.renameSync(x.at('app/data'), x.at('aside'));
+  x.write('victim/cache.json', 'victim');
+  fs.symlinkSync(x.at('victim'), x.at('app/data'), 'junction');
+  assert.equal((await post('/api/clear-old')).status, 400);
+  assert.equal(fs.readFileSync(x.at('victim/cache.json'), 'utf8'), 'victim');
+  fs.unlinkSync(x.at('app/data'));
+  fs.renameSync(x.at('aside'), x.at('app/data'));
+
+  assert.deepEqual((await post('/api/clear-old')).json(), { ok: true, failed: [] });
+  assert.deepEqual(Object.keys(snapshot(x.at('app/data'))).sort(), ['names.json', 'notes.txt']);
+  assert.equal((await get('/api/settings')).oldHistory, undefined);
+  assert.equal((await post('/api/clear-old')).status, 400);
+});
+
+test('Private: whole answers hold no folder, name, text or excluded project', async (t) => {
+  const x = sandbox(t);
+  fill(x);
+  x.fakeCodex(`if(m.id===1)send({id:1,result:{}});if(m.id===2)send({id:2,error:{message:'cannot read C:\\\\Users\\\\SYNTHETICUSER\\\\x.toml or /home/SYNTHETICUSER/y'}})`);
+  x.write('data/names.json', '{"codex:a":"SYNTHETICNAME"}');
+  const { port } = await startServer(t, x);
+  const headers = { authorization: `Bearer ${sign(readKey(x.at('data')), 'use')}` };
+  const view = async (show) => {
+    const set = await ask(port, '/api/settings', { method: 'POST', headers, body: JSON.stringify({ show, exclude: ['C:\\SYNTHETICCLIENT\\x'] }) });
+    const all = await Promise.all([...DATA, '/api/live?brief&scan=0'].map((route) => ask(port, route, { headers })));
+    for (const r of [set, ...all]) assert.ok(Number(r.headers['x-llm-meter-view']) > 0);
+    return [set, ...all].map((r) => r.text).join('\n');
+  };
+  assert.match(await view('names'), /SYNTHETICNAME[^]*SYNTHETICUSER[^]*SYNTHETICCLIENT/);
+  const hidden = await view('private');
+  assert.match(hidden, /"project":"demo"/);
+  assert.doesNotMatch(hidden, /SYNTHETIC|PRIVATEFOLDER|[A-Z]:\\\\|"id":"a"|:a"/);
+  assert.match(hidden, /"exclude":\[\][^\n]*"excluded":1/);
+  assert.equal(JSON.parse(fs.readFileSync(x.at('data/settings.json'), 'utf8')).exclude.length, 1, 'but it is still left out');
+  assert.equal((await ask(port, '/api/settings')).headers['x-llm-meter-view'], undefined, 'strangers learn nothing');
+});
+
 test('The server closes with the program that started it', async (t) => {
   const x = sandbox(t);
   const s = await startServer(t, x, undefined, '--with-parent');
@@ -183,4 +338,20 @@ test('A key is made once, and a damaged one is replaced', (t) => {
   const pass = sign(next, 'use');
   assert.ok(check(next, pass, 'use'));
   assert.equal(check(next, pass.slice(0, -1) + (pass.endsWith('0') ? '1' : '0'), 'use'), null);
+});
+
+test('Only this user can open the key, whatever the folder allows', { skip: process.platform !== 'win32' }, async (t) => {
+  const x = sandbox(t);
+  const icacls = (...args) => spawnSync(path.join(process.env.SystemRoot, 'System32', 'icacls.exe'), args, { encoding: 'utf8' }).stdout;
+  fs.mkdirSync(x.at('data'));
+  icacls(x.at('data'), '/grant', '*S-1-1-0:(OI)(CI)R'); // everyone
+  fs.writeFileSync(x.at('data/access.key'), 'ab'.repeat(32)); // from before keys were locked
+  x.write('data/other.txt', '');
+  const { port } = await startServer(t, x);
+  const rights = (f) => icacls(x.at(f)).split('\n').filter((l) => /:\(/.test(l));
+  assert.ok(rights('data/other.txt').length > 3 && rights('data/other.txt').every((l) => l.includes('(I)')));
+  assert.equal(rights('data/access.key').length, 3, 'this user, Windows and administrators');
+  assert.ok(rights('data/access.key').every((l) => !l.includes('(I)')));
+  const key = readKey(x.at('data'));
+  assert.equal((await ask(port, '/api/settings', { headers: { authorization: `Bearer ${sign(key, 'use')}` } })).status, 200);
 });

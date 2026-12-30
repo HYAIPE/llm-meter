@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { QuotaStore, codexWindows } from '../lib/quota.mjs';
 import { addReport } from '../lib/statusline.mjs';
 import { root, sandbox } from './helpers.mjs';
 
 const setup = (x, ...args) => spawnSync(process.execPath, [path.join(root, 'lib/setup.mjs'), ...args], { encoding: 'utf8', env: x.env }).stdout;
+const OURS = `node "${path.join(root, 'lib/statusline.mjs').replaceAll('\\', '/')}"`;
 const line = (command) => JSON.stringify({ statusLine: { type: 'command', command } });
 const read = (x) => fs.readFileSync(x.at('claude/settings.json'), 'utf8');
 const backups = (x) => fs.readdirSync(x.at('claude')).filter((f) => f.includes('backup')).sort();
@@ -77,6 +79,72 @@ test('The status line command works from a folder with spaces and brackets', (t)
   assert.match(spawnSync(process.execPath, [x.at('My (new) Folder & more/lib/setup.mjs')], { encoding: 'utf8', env: x.env }).stdout, /Done/);
   const run = spawnSync(JSON.parse(read(x)).statusLine.command, { shell: true, encoding: 'utf8', env: x.env, input: '{"session_id":"s","rate_limits":{"five_hour":{"used_percentage":7,"resets_at":99}}}' });
   assert.equal(run.stdout.trim(), '5h 7%');
+});
+
+test('A status line of another project stays, whatever its script is called or contains', (t) => {
+  const x = sandbox(t);
+  const script = x.write('other project/lib/statusline.mjs', '// Not LLM Meter. It only mentions claude-limits.json.\n').replaceAll('\\', '/');
+  const others = [`node "${script}"`, `node "${x.at('my.mjs')}" "${script}"`, `node "${x.at('my.mjs')}" ${OURS}`, `${OURS} | cat`, `${OURS} `, 'npx something', ''];
+  for (const command of others) {
+    const text = JSON.stringify({ statusLine: { type: 'command', command, padding: 2 }, model: 'opus' });
+    x.write('claude/settings.json', text);
+    assert.match(setup(x, '--remove'), /^Nothing to remove/, command);
+    assert.match(setup(x), /^Nothing changed/, command);
+    assert.equal(read(x), text, command);
+  }
+  assert.deepEqual(backups(x), []);
+  assert.equal(fs.existsSync(x.at('data/setup.json')), false);
+  // Someone who does have LLM Meter in two folders is shown both commands, and has to say so.
+  x.write('claude/settings.json', line(others[0]));
+  const said = setup(x);
+  assert.ok(said.includes(others[0]) && said.includes(OURS) && said.includes('--moved'), said);
+  // It only goes for that exact form, not for something built around it.
+  x.write('claude/settings.json', line(others[2]));
+  assert.match(setup(x, '--moved', '--remove'), /Nothing to remove/);
+  assert.match(setup(x, '--moved'), /Nothing changed/);
+});
+
+test('What was changed after the setup is not ours any more, and other fields stay', (t) => {
+  const x = sandbox(t);
+  x.write('claude/settings.json', '{}');
+  assert.match(setup(x), /Done/);
+  x.write('claude/settings.json', line('node "D:/mine/lib/statusline.mjs"'));
+  assert.match(setup(x, '--remove'), /Nothing changed/);
+  assert.equal(read(x), line('node "D:/mine/lib/statusline.mjs"'));
+  // Moving LLM Meter keeps what was added to its status line.
+  const old = 'node "D:/old place/lib/statusline.mjs"';
+  x.write('data/setup.json', JSON.stringify({ [x.at('claude/settings.json')]: old }));
+  x.write('claude/settings.json', JSON.stringify({ statusLine: { type: 'command', command: old, padding: 0 } }));
+  assert.match(setup(x), /Done/);
+  assert.deepEqual(JSON.parse(read(x)).statusLine, { type: 'command', command: OURS, padding: 0 });
+});
+
+test('The note about one settings file says nothing about another', (t) => {
+  const x = sandbox(t);
+  const command = 'node "D:/old place/lib/statusline.mjs"';
+  x.write('claude/settings.json', '{}');
+  assert.match(setup(x), /Done/);
+  const noted = JSON.parse(fs.readFileSync(x.at('data/setup.json'), 'utf8'));
+  x.write('data/setup.json', JSON.stringify({ ...noted, [x.at('elsewhere/settings.json')]: command }));
+  x.env.CLAUDE_CONFIG_DIR = x.at('second');
+  x.write('second/settings.json', line(command));
+  assert.match(setup(x, '--remove'), /Nothing changed/);
+  x.write('second/settings.json', '{}');
+  assert.match(setup(x), /Done/);
+  x.env.CLAUDE_CONFIG_DIR = x.at('claude');
+  assert.match(setup(x, '--remove'), /Removed/);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(x.at('data/setup.json'), 'utf8'))).sort(), [x.at('elsewhere/settings.json'), x.at('second/settings.json')].sort());
+});
+
+test('Settings that Claude Code saves in the meantime are not undone', (t) => {
+  const x = sandbox(t);
+  x.write('claude/settings.json', '{"model":"opus"}');
+  // Runs inside the setup, and saves the settings right when the backup is made.
+  x.write('meantime.mjs', `import fs from 'node:fs';const real=fs.writeFileSync;
+fs.writeFileSync=(f,...rest)=>{real(f,...rest);if(String(f).endsWith('-backup'))real(${JSON.stringify(x.at('claude/settings.json'))},'{"model":"new"}');};`);
+  const run = spawnSync(process.execPath, ['--import', pathToFileURL(x.at('meantime.mjs')).href, path.join(root, 'lib/setup.mjs')], { encoding: 'utf8', env: x.env });
+  assert.match(run.stdout, /just changed by something else/);
+  assert.equal(read(x), '{"model":"new"}');
 });
 
 const five = (used_percentage, resets_at = 5000) => ({ five_hour: { used_percentage, resets_at } });

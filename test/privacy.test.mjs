@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cleanSettings, copyOldData, isExcluded, Settings } from '../lib/data.mjs';
 import { claudeEvents, codexEvents } from '../lib/live.mjs';
-import { hideSecrets, limitView, safe } from '../lib/privacy.mjs';
+import { hideSecrets, historyView, limitView, safe } from '../lib/privacy.mjs';
 import { root, sandbox } from './helpers.mjs';
 
 // None of these are real. Every one holds the word SEKRET where the secret is.
@@ -51,6 +51,29 @@ test('Each setting leaves out what it promises, also in names given by hand', ()
   assert.equal(names.sessions[0].agents[0].title, 'Read PLAN');
   assert.doesNotMatch(JSON.stringify(hidden), /PROMPT|PLAN|Shop/);
   assert.deepEqual([hidden.sessions[0].title, hidden.sessions[0].cwd, hidden.sessions[0].status, hidden.sessions[0].agents[0].title, hidden.terminals.commands[0].command], ['shop', 'shop', 'waiting', 'Explore', 'node']);
+});
+
+test('An answer only has the fields that are meant to be in it', () => {
+  const mark = (names) => Object.fromEntries(names.map((n) => [n, `C:\\MARK\\${n}`]));
+  const live = {
+    scanned: true, extra: 'MARK',
+    sessions: [{ ...mark(['id', 'title', 'originalTitle', 'cwd', 'window', 'terminal', 'waitingFor', 'extra', 'file']), key: 'claude:MARK', project: 'shop', provider: 'claude', status: 'working', since: 1, model: 'm',
+      events: [{ at: 1, kind: 'does', text: 'MARK', extra: 'MARK' }], agents: [{ ...mark(['title', 'id', 'extra']), type: 'MARK-agent', model: 'm', startedAt: 1, activity: { at: 1, kind: 'does', text: 'MARK', extra: 'MARK' } }] }],
+    terminals: { idle: 2, extra: 'MARK', commands: [{ name: 'MARK.exe', command: 'MARK --x', startedAt: 1, terminal: 'MARK', pid: 'MARK' }] },
+  };
+  const past = [{ ...mark(['id', 'title', 'originalTitle', 'cwd', 'extra']), provider: 'claude', project: 'shop', start: 1, end: 2, use: [] }];
+  const text = JSON.stringify([limitView(structuredClone(live), 'private'), historyView(structuredClone(past), 'private')]);
+  assert.doesNotMatch(text, /MARK/);
+  assert.match(text, /"project":"shop"/);
+  for (const show of ['all', 'names']) {
+    const seen = limitView(structuredClone(live), show);
+    assert.doesNotMatch(JSON.stringify([seen, historyView(structuredClone(past), show)]), /"extra"|"file"|"pid"/);
+    assert.equal(seen.sessions[0].window, 'C:\\MARK\\window', 'a click can still open the folder');
+  }
+  // Two sessions of the same project can be told apart, and one keeps its key between answers.
+  const [one, two] = ['claude:1', 'claude:2'].map((key) => limitView({ ...live, sessions: [{ ...live.sessions[0], key }] }, 'private').sessions[0].key);
+  assert.notEqual(one, two);
+  assert.equal(one, limitView({ ...live, sessions: [{ ...live.sessions[0], key: 'claude:1' }] }, 'private').sessions[0].key);
 });
 
 test('Excluded projects match by folder or by name, not by part of a name', () => {
