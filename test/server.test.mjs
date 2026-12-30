@@ -347,7 +347,11 @@ const onWindows = { skip: process.platform !== 'win32' };
 const icacls = (...args) => spawnSync(path.join(process.env.SystemRoot, 'System32', 'icacls.exe'), args, { encoding: 'utf8' }).stdout;
 const rights = (f) => icacls(f).split('\n').filter((l) => /:\(/.test(l));
 // What Windows itself says that the built-in guest account may do with each file. It takes part in no other way.
-const guestCan = (...files) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'test/access.ps1'), ...files], { encoding: 'utf8' }).stdout.trim().split(/\r?\n/);
+function guestCan(...files) {
+  const { status, stdout, stderr } = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'test/access.ps1'), ...files], { encoding: 'utf8' });
+  assert.equal(`${status} ${stderr}`, '0 ', 'the check itself works');
+  return stdout.trim().split(/\r?\n/);
+}
 const EVERYONE = '*S-1-1-0', GUESTS = '*S-1-5-32-546';
 const OLD_KEY = 'ab'.repeat(32);
 
@@ -387,7 +391,7 @@ test('Windows itself refuses another account', onWindows, (t) => {
   const dir = x.at('data');
   x.write('data/control.txt', 'x');
   x.write('data/access.key', OLD_KEY);
-  const [guest] = guestCan(); // the account itself, because it is not in the group for guests on every Windows
+  const [guest] = guestCan(); // the account itself, so it does not matter which groups it is in
   for (const f of ['control.txt', 'access.key']) icacls(path.join(dir, f), '/grant', `*${guest}:R`);
   const files = [path.join(dir, 'control.txt'), path.join(dir, 'access.key')];
   assert.deepEqual(guestCan(...files), ['read', 'read'], 'before');

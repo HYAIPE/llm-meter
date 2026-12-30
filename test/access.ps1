@@ -1,5 +1,6 @@
 # Asks Windows what the built-in guest account may do with each file, as the "Effective Access" tab does. Only reads permissions.
-# Without files, it says which account that is.
+# Without files, it says which account that is. Get-Acl is not used: it cannot be loaded if PowerShell 7 started the tests.
+$ErrorActionPreference = 'Stop' # an error must not look like an answer
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class Access {
@@ -25,6 +26,6 @@ $sid = New-Object System.Security.Principal.SecurityIdentifier $guest.SID
 $bytes = New-Object byte[] $sid.BinaryLength
 $sid.GetBinaryForm($bytes, 0)
 foreach ($file in $args) {
-  $can = [Access]::Of($bytes, (Get-Acl -LiteralPath $file).GetSecurityDescriptorBinaryForm())
+  $can = [Access]::Of($bytes, [System.IO.File]::GetAccessControl($file).GetSecurityDescriptorBinaryForm())
   if ($can -band 1) { 'read' } elseif ($can) { "0x{0:x}" -f $can } else { 'nothing' }
 }
