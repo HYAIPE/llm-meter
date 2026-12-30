@@ -1,4 +1,5 @@
 # Asks Windows what the built-in guest account may do with each file, as the "Effective Access" tab does. Only reads permissions.
+# Without files, it says which account that is.
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
 public static class Access {
@@ -19,6 +20,7 @@ public static class Access {
 }
 '@
 $guest = Get-CimInstance Win32_UserAccount -Filter 'LocalAccount = TRUE' | Where-Object { $_.SID -like '*-501' }
+if (!$args) { $guest.SID; exit }
 $sid = New-Object System.Security.Principal.SecurityIdentifier $guest.SID
 $bytes = New-Object byte[] $sid.BinaryLength
 $sid.GetBinaryForm($bytes, 0)

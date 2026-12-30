@@ -387,7 +387,8 @@ test('Windows itself refuses another account', onWindows, (t) => {
   const dir = x.at('data');
   x.write('data/control.txt', 'x');
   x.write('data/access.key', OLD_KEY);
-  for (const f of ['control.txt', 'access.key']) icacls(path.join(dir, f), '/grant', `${GUESTS}:R`);
+  const [guest] = guestCan(); // the account itself, because it is not in the group for guests on every Windows
+  for (const f of ['control.txt', 'access.key']) icacls(path.join(dir, f), '/grant', `*${guest}:R`);
   const files = [path.join(dir, 'control.txt'), path.join(dir, 'access.key')];
   assert.deepEqual(guestCan(...files), ['read', 'read'], 'before');
   getKey(dir);
