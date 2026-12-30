@@ -5,21 +5,28 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         node: [20, 24]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
       - name: Build the widget
         run: powershell -NoProfile -ExecutionPolicy Bypass -File widget/build.ps1
-      - name: Start the widget and check that its server answers
+      - name: Start the widget and check its server
+        env:
+          LLM_METER_DATA: ${{ runner.temp }}\llm-meter
         run: |
           $widget = Start-Process "widget/LLM Meter.exe" -PassThru
           Start-Sleep 10
           if ($widget.HasExited) { throw 'The widget closed.' }
-          Invoke-RestMethod http://127.0.0.1:4517/api/quota | ConvertTo-Json -Depth 5
+          node test/smoke.mjs
+          if ($LASTEXITCODE) { throw 'The check failed.' }
           Stop-Process $widget

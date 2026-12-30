@@ -61,7 +61,7 @@ You need **Windows 10 or 11**, **[Node](https://nodejs.org) 20 or newer**, and *
 |:---:|---|
 | **1** | Download or clone this repository to a folder where it can stay |
 | **2** | Set up your limits, see below |
-| **3** | Run **`widget.bat`** for the widget, or **`start.bat`** for the dashboard at http://localhost:4517 |
+| **3** | Run **`widget.bat`** for the widget, or **`start.bat`** for the dashboard in your browser |
 
 ### Setting up your limits
 
@@ -86,7 +86,7 @@ Windows may ask whether you trust the `.bat` files. They are short, so have a lo
 It sets a [status line](https://code.claude.com/docs/en/statusline) in `~/.claude/settings.json`. Claude Code then passes
 your plan limits to a small script after each answer, which saves them for the dashboard and shows them in Claude Code.
 A status line you already have is never replaced, and the old settings are kept as `settings.json.llm-meter-backup`.
-To undo it, run `setup-claude.bat --remove`. If you move this folder, run the setup again.
+To undo it, run `setup-claude.bat --remove`. If you move this folder, run the setup again, with `--moved` if it asks for that.
 
 </details>
 
@@ -101,7 +101,7 @@ To undo it, run `setup-claude.bat --remove`. If you move this folder, run the se
 | **Click a session's name** | Brings up its VS Code window, or opens the folder if there is none |
 | **Click the arrow next to Claude or Codex** | Hides its limits and only shows when they reset. Click again to bring them back |
 | **Right-click a session** | Rename it, or go back to its original name. Only LLM Meter shows the new name |
-| **Right-click** | Dashboard, refresh, view, glass tint, "Start with Windows" and close |
+| **Right-click** | Dashboard, refresh, view, glass tint, what to show, "Start with Windows" and close |
 
 ### What the squares mean
 
@@ -128,16 +128,32 @@ when you hover over the terminal's tab.
 - **Limits** for each plan, with reset times.
 - **Running now:** every open session, its subagents, a live read-only activity feed, and commands in other terminals.
 - **History:** tokens per day, by model and by project, and a searchable list of sessions.
+- **Settings:** what to show, which projects to leave out, how long to keep the history, and clearing it.
+
+Open it from the widget's menu or with `start.bat`. Typing the address yourself shows nothing, see below.
 
 ---
 
 ## 🔒 PRIVACY
 
-Everything stays on your computer. The server only accepts connections from it, there is no tracking, and this project never
-reads your Claude or Codex login. The only thing that goes online is Codex itself, when it is asked for your limits.
+Everything stays on your computer. There is no tracking, and this project never reads your Claude or Codex login. The only
+thing that goes online is Codex itself, when it is asked for your limits.
 
-`data/` holds token counts, session titles, the names you give them, and folder paths. The activity feed shows parts of
-your conversations but saves nothing. It hides common forms of passwords and keys, though it cannot recognize every secret.
+**You choose what is shown,** in the widget's menu or in the dashboard:
+
+| Show | What you see |
+|---|---|
+| **Everything** | Also what the agents are doing: prompts, replies and commands |
+| **Session names only** | Names, folders, models and status. This is how a new installation starts |
+| **Private** | Only projects, status and limits, for example while sharing your screen |
+
+**Only you can read it.** Other users and websites cannot get your data from the local server, because every request needs a
+pass made with a key in your own Windows profile. Programs you run yourself could read that key, just like your Claude and
+Codex logs.
+
+**What is saved:** token counts, session titles, the names you give them, and folder paths, in `%LOCALAPPDATA%\LLM Meter`.
+Common forms of passwords and keys are hidden, though it cannot recognize every secret.
+[All details](docs/PRIVACY.md)
 
 ---
 
@@ -145,13 +161,18 @@ your conversations but saves nothing. It hides common forms of passwords and key
 
 - **Claude limits** update when you use Claude Code, and need a Pro, Max or Ultra plan. **Codex limits** are checked every
   5 minutes, or every minute with Refresh.
+- **Old numbers:** hover over Claude or Codex in the widget to see when its limits were last updated.
 - **Limits cover all your use,** including claude.ai, ChatGPT and other computers. The token history covers this computer.
-- **Keep the `data` folder.** Claude Code deletes old logs, after 30 days by default. Usage that was already read stays in
-  `data/cache.json`.
+- **History outlives the logs.** Claude Code deletes old logs, after 30 days by default. Usage that was already read stays.
+- **≤ before a number** means it may be too high: it comes from a deleted Codex log that version 1.0 read.
 - **Codex** does not record which threads are open, so threads active in the last 2 hours are shown. One that writes
   nothing for 30 minutes shows as idle until it continues.
 - **Names you give** belong to one session and stay when you reopen it. Claude, Codex and VS Code keep their own titles.
-- **To update,** close the widget, get the new version and run `widget.bat` again. Keep your `data` folder.
+- **To update,** close the widget, get the new version and run `widget.bat` again. Coming from 1.0? Your files are copied from
+  the `data` folder to `%LOCALAPPDATA%\LLM Meter`. The old folder stays until you delete it.
+- **To uninstall,** run `setup-claude.bat --remove`, turn off "Start with Windows", close the widget, and delete this folder and
+  `%LOCALAPPDATA%\LLM Meter`.
+- **"Port 4517 is used by another program":** close that program, or set the environment variable `PORT` to another number.
 - **Log files and session statuses** are not official interfaces and can change with an update. If something goes missing,
   look in `lib/logs.mjs` or `lib/live.mjs` first.
 - **Clicking a session** works with VS Code and Cursor windows that show the folder name in their title, as they do by default.
@@ -172,6 +193,9 @@ your conversations but saves nothing. It hides common forms of passwords and key
 | `lib/logs.mjs` | Token usage from the Claude and Codex logs |
 | `lib/live.mjs` | Open sessions, subagents and terminals |
 | `lib/names.mjs` | Names you give your sessions |
+| `lib/access.mjs` | Who may read the server |
+| `lib/privacy.mjs` | Hides secrets, and what each setting leaves out |
+| `lib/data.mjs` | Where files are kept, and the settings |
 | `lib/quota.mjs` | Plan limits |
 | `lib/statusline.mjs`, `lib/setup.mjs` | Gets the limits from Claude Code |
 | `public/` | Dashboard page |
@@ -179,7 +203,8 @@ your conversations but saves nothing. It hides common forms of passwords and key
 
 - Run the tests with `npm test`.
 - After changing `widget/Widget.cs`, close the widget and run `widget.bat` to rebuild it.
-- `PORT`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected.
+- `PORT`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `LLM_METER_DATA` are respected.
+- More: [testing](docs/TESTING.md), [security](SECURITY.md), [changes](CHANGELOG.md), [plans](ROADMAP.md).
 
 ---
 
