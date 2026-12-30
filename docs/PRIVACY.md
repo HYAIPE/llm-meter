@@ -42,7 +42,7 @@ shown until it can. A page in a hidden tab stays covered until the server has an
 | File | Contents |
 |---|---|
 | `cache.json` | Per log: folder, title, and per response its time, model and token counts |
-| `cache.v1.json`, `cache.v2.json` | Copies of the history from before an update converted it |
+| `cache.v1.json` to `cache.v3.json` | Copies of the history from before an update converted it |
 | `cache.unreadable-*.json` | A history file that was damaged, kept in case it can be repaired |
 | `names.json` | Names you gave to sessions |
 | `claude-limits.json` | The last plan limits, and a short code for each of the last 50 sessions |
@@ -64,12 +64,17 @@ Prompts, replies and commands are never saved.
 - Only files in the data folder in use are touched, never those of another installation.
 - The logs of Claude Code and Codex are never changed. They still hold what was used, until those programs delete them.
 - Deleted usage does not come back, also if you lift the time limit later or the logs are read again.
-- For logs that still exist, `cache.json` keeps the folder, title, the last running total, and codes that tell which responses were
-  already seen. Without those, the next answer would count the old ones again.
+- For logs that still exist, `cache.json` keeps the folder, the title, the ids of the session and its answers, and codes made from
+  Codex's running totals. They tell what was already seen, so that copies of it do not count as new. The size and date of the log
+  file stay, too. Token counts, models and times of the erased usage do not.
+- There is one exception. With a time limit, a Codex session that also has newer usage keeps when it began and up to two sums: its
+  last running total, and what was used since. They include older usage, because the next total does, too. They go when all of the
+  session's usage is past the limit, or with **Clear history**.
 - Files are deleted the normal way. Special programs may be able to restore them.
 - If something could not be deleted, the dashboard says what.
 
-Deleting the folder removes everything.
+Deleting the folder removes everything in it. If the `data` folder of version 1.0 is still next to the program, delete that as well.
+Otherwise it is copied again at the next start, with its old history.
 
 ## Another folder
 

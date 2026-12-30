@@ -533,3 +533,191 @@ test('What a time limit deleted does not come back when the limit is lifted', as
   settings.change({ keepDays: 0 });
   assert.equal(await total(), 77);
 });
+
+// ---- More records or totals than are kept one by one ----
+
+const many = (n, f) => Array.from({ length: n }, (_, i) => f(i + 1));
+const nth = (n) => plain(100 * n, 10 * n);
+// Reads the same log at once, and in pieces with a restart after each.
+async function pieces(t, rows, size = Math.max(97, Math.ceil(rows.length / 4))) {
+  const whole = setup(t);
+  whole.write('codex/sessions/a.jsonl', rows.join(''));
+  const all = await whole.read();
+  const steps = setup(t);
+  let store;
+  for (let i = 0; i < rows.length; i += size) { fs.appendFileSync(steps.file('codex/sessions/a.jsonl'), rows.slice(i, i + size).join('')); store = await steps.read(); }
+  assert.deepEqual([sums(store), flagged(store)], [sums(all), flagged(all)]);
+  return { ...sums(all), uncertain: flagged(all), store: all };
+}
+
+test('Hundreds of exact records count once, before or after the one total that covers them', async (t) => {
+  for (const n of [199, 200, 201, 250, 1000]) {
+    const records = many(n, (k) => exactIn('a', `r${k}`, plain(100, 10)));
+    const half = Math.floor(n / 2);
+    const orders = { before: [...records, total(nth(n))], after: [total(nth(n)), ...records], around: [...records.slice(0, half), total(nth(n)), ...records.slice(half)] };
+    for (const named of [false, true]) for (const [order, rows] of Object.entries(orders)) {
+      const got = await pieces(t, [meta('a'), ...(named ? [turn(1)] : []), ...rows]);
+      assert.deepEqual([got.total, got.responses, got.uncertain], [110 * n, n, false], `${n} ${order} ${named}`);
+      // And what comes later is counted from the right place.
+      const more = await pieces(t, [meta('a'), ...(named ? [turn(1)] : []), ...rows, turn(2, 30), total(add(nth(n), A), 30), exactIn('a', 'later', A, 30), total(add(nth(n), A, C), 31)]);
+      assert.deepEqual([more.total, more.uncertain], [110 * n + 110 + 77, false], `${n} ${order} ${named}, then more`);
+    }
+  }
+});
+
+test('Many totals can wait for their exact records', async (t) => {
+  for (const n of [31, 32, 33, 64, 250, 900]) {
+    for (const named of [false, true]) {
+      const got = await pieces(t, [meta('a'), ...(named ? [turn(1)] : []), ...many(n, (k) => total(nth(k))), ...many(n, (k) => exactIn('a', `r${k}`, plain(100, 10)))]);
+      assert.deepEqual([got.total, got.responses, got.uncertain], [110 * n, n, false], `${n} ${named}`);
+    }
+  }
+});
+
+test('Hundreds of records are not mistaken for the history that a thread copied', async (t) => {
+  const own = [...many(250, (k) => exactIn('b', `r${k}`, plain(100, 10), 8)), total(nth(550), 8)];
+  const x = setup(t);
+  x.write('codex/sessions/a.jsonl', meta('a') + many(300, (k) => exactIn('a', `p${k}`, plain(100, 10), 1) + total(nth(k), 1)).join(''));
+  x.write('codex/sessions/b.jsonl', meta('b', { forked_from_id: 'a' }) + many(300, (k) => total(nth(k), 5, plain(100, 10))).join('') + own.join(''));
+  const store = await x.read();
+  assert.deepEqual([sums(store).total, sums(store).responses], [110 * 550, 550]);
+});
+
+test('Beyond every limit, a number that may be off says so', async (t) => {
+  const n = 1500;
+  const rows = [meta('a'), turn(1), ...many(n, (k) => total(nth(k))), ...many(n, (k) => exactIn('a', `r${k}`, plain(100, 10)))];
+  const got = await pieces(t, rows, 700);
+  assert.ok(got.total === 110 * n || got.uncertain, `${got.total} looks exact`);
+  // Records with another model than their total may or may not be the same usage.
+  const other = await pieces(t, [meta('a'), total(nth(250)), ...many(250, (k) => exactIn('a', `r${k}`, plain(100, 10), 0, { model: 'gpt-y' }))]);
+  assert.equal(other.uncertain, true);
+});
+
+test('What waits for a total stays small and fast, however long the log', async (t) => {
+  const n = 30_000;
+  for (const rows of [many(n, (k) => exactIn('a', `r${k}`, plain(100, 10), k)), many(n, (k) => total(nth(k), k / 1000)), many(n, (k) => (k <= n / 2 ? total(nth(k)) : exactIn('a', `r${k}`, plain(100, 10))))]) {
+    const x = setup(t);
+    x.write('codex/sessions/a.jsonl', [meta('a'), turn(1), ...rows].join(''));
+    const start = performance.now();
+    const store = await x.read();
+    store.sessions();
+    assert.ok(performance.now() - start < 6000);
+    const [state] = Object.values(store.files);
+    const { entries, events, ...rest } = state;
+    assert.ok(JSON.stringify(rest).length < 60_000, `${JSON.stringify(rest).length}`);
+  }
+});
+
+// ---- What clearing leaves in the file ----
+
+const HOLDS = /12345|19134|6789|gpt-x|2026-12-01|17961\d{8}/; // the numbers, the model and the time of the usage below
+const secretly = [12345, 0, 6789];
+
+test('Clearing leaves no numbers, models or times of the usage in the file', async (t) => {
+  const start = meta('a') + turn(1);
+  const cases = {
+    'a record without its total': start + exactIn('a', 'r1', secretly),
+    'a record without an id': start + line({ type: 'token_usage_record', timestamp: at(0), payload: { usage: usage(secretly) } }) + line({ type: 'token_usage_record', timestamp: at(1), payload: { thread_id: 'a', turn_id: 't1', usage: usage(secretly), thread_token_usage: usage(add(secretly, secretly)) } }),
+    'only a total': start + total(secretly, 0, secretly),
+    'a total and then its record': start + total(secretly) + exactIn('a', 'r1', secretly),
+    'both': start + exactIn('a', 'r1', secretly) + total(secretly),
+    'hundreds of records': start + many(250, (k) => exactIn('a', `r${k}`, secretly)).join(''),
+  };
+  for (const [name, text] of Object.entries(cases)) for (const how of ['clear', 'limit']) {
+    const x = setup(t);
+    const f = x.write('codex/sessions/a.jsonl', text);
+    // Without what describes the log file itself, since those numbers could look like anything.
+    const files = () => JSON.parse(fs.readFileSync(path.join(x.data, 'cache.json'), 'utf8')).files;
+    const saved = () => JSON.stringify(Object.values(files()).map(({ size, mtimeMs, offset, mark, ...state }) => state));
+    const settings = { exclude: [], keepDays: 0, historyFrom: 0 };
+    const store = new LogStore(x.data, () => settings);
+    await store.scan();
+    const before = sums(store).total;
+    assert.ok(before >= 19134, name);
+    assert.match(saved(), HOLDS);
+    if (how === 'clear') { settings.historyFrom = START + 60 * 60_000; assert.deepEqual(await store.clear(), []); } else { settings.keepDays = 7; await store.scan(); }
+    assert.equal(sums(store).total, 0, name);
+    assert.doesNotMatch(saved(), HOLDS, `${name}, ${how}`);
+    const [state] = Object.values(files());
+    assert.ok(Object.values(state.entries).every((e) => e === 0) && state.events.every((e) => e.length === 3 && e[2] === 0));
+    const size = fs.statSync(f).size;
+    await store.scan();
+    assert.doesNotMatch(saved(), HOLDS, 'and reading again changes nothing');
+
+    // The log goes on: first with the total for what was cleared, then with something new.
+    const now = Date.now();
+    const later = (o) => line({ ...JSON.parse(o), timestamp: new Date(now).toISOString() });
+    const n = name.startsWith('hundreds') ? 250 : name.endsWith('an id') ? 2 : 1;
+    const sum = secretly.map((v) => v * n);
+    fs.appendFileSync(f, later(total(sum)));
+    for (const s of [store, await x.read(settings)]) { await s.scan(); assert.equal(sums(s).total, 0, `${name}, ${how}: cleared usage is not new`); }
+    fs.appendFileSync(f, later(exactIn('a', 'new', C)) + later(total(add(sum, C))) + later(total(add(sum, C, B))));
+    for (const s of [store, await x.read(settings)]) { await s.scan(); assert.equal(sums(s).total, 77 + 220, `${name}, ${how}: only what is new`); }
+    assert.ok(fs.statSync(f).size > size);
+    // Also when the cache is lost and everything is read again.
+    fs.rmSync(path.join(x.data, 'cache.json'));
+    assert.equal(sums(await x.read(settings)).total, 297);
+  }
+});
+
+test('A log that was cleared while it is in use is read right from then on', async (t) => {
+  // Clears at every possible place in a log, and compares with what came after that place.
+  const rows = [...meta('a').split(/(?<=\n)/).filter(Boolean), turn(1), exactIn('a', 'r1', A), total(A), exactIn('a', 'r2', B), exactIn('a', 'r3', C), total(add(A, B, C)), turn(2, 1), total(add(A, B, C, A), 1), exactIn('a', 'r4', A, 1), total(add(A, B, C, A, B), 2), exactIn('a', 'r5', C, 3), total(C, 3)];
+  const used = [0, 0, 0, 110, 110, 330, 407, 407, 407, 517, 517, 737, 814, 814]; // known after each line
+  // Every line is a second after the one before, but a total and its record are written together.
+  const when = (i) => 1000 * i - (i === 10 ? 999 : 0);
+  for (let cut = 3; cut < rows.length; cut++) for (const gap of [0.5, 500]) {
+    const x = setup(t);
+    const f = x.write('codex/sessions/a.jsonl', '');
+    const settings = { exclude: [], keepDays: 0, historyFrom: 0 };
+    const store = new LogStore(x.data, () => settings);
+    const base = Date.now() - 1000 * rows.length;
+    const put = (i) => { const o = JSON.parse(rows[i]); fs.appendFileSync(f, line({ ...o, timestamp: new Date(base + when(i)).toISOString() })); };
+    for (let i = 0; i <= cut; i++) { put(i); await store.scan(); }
+    assert.equal(sums(store).total, used[cut], `before ${cut}`);
+    settings.historyFrom = base + when(cut) + gap;
+    await store.clear();
+    assert.equal(sums(store).total, 0);
+    for (let i = cut + 1; i < rows.length; i++) {
+      put(i);
+      await store.scan();
+      // Cleared in the millisecond between a total and its record: the record is from after it, so it counts.
+      const late = cut === 9 && gap < 1 ? 110 : 0;
+      assert.equal(sums(store).total, used[i] - used[cut] + late, `cleared ${gap} after ${cut}, now at ${i}`);
+    }
+    assert.deepEqual(sums(await x.read(settings)), sums(store));
+    fs.rmSync(x.data, { recursive: true });
+    assert.deepEqual(sums(await x.read(settings)), sums(store), 'the same as reading everything again');
+  }
+});
+
+test('The cache from the version before follows: numbers it could have lost are marked, and cleared details go', async (t) => {
+  const x = setup(t);
+  const f = x.write('codex/sessions/a.jsonl', meta('a') + many(250, (k) => exactIn('a', `r${k}`, plain(100, 10))).join('') + total(nth(250)));
+  const gone = (id, more) => ({ provider: 'codex', offset: 9, session: id, thread: id, from: null, born: START, cwd: '/w/demo', title: null, model: 'gpt-x', entries: {}, events: [], size: 9, mtimeMs: 1, mark: 'm', ...more });
+  const event = (c, min, name) => [name, 0, START + min * 60_000, 'gpt-x', c[0] - c[1], 0, c[1], c[2], 0];
+  const day = 24 * 60;
+  const v3 = JSON.stringify({ version: 3, from: 0, files: {
+    [f]: gone('a', { entries: { 'a/r1': v2entry(plain(100, 10), 0, 'a') }, events: [event(plain(5000, 500), 0, 'wrong')] }),
+    '/gone/fine.jsonl': gone('fine', { entries: { 'fine/r1': v2entry(A, 0, 'fine'), 'fine/2026-12-01T18:00:00Z/40/0/60/10': v2entry(A, 0, 'fine') }, prev: [100, 60, 0, 10, 110] }),
+    // The record has just been written after its total, and nothing more came.
+    '/gone/pending.jsonl': gone('pending', { entries: { 'pending/r1': v2entry(A, 0, 'pending') }, events: [event(A, 0, 'x')], open: [{ at: START, counts: [40, 0, 60, 10], thread: null, turn: null, model: 'gpt-x' }], loose: [{ i: 0, text: '40/0/60/10', turn: null }], prev: [100, 60, 0, 10, 110] }),
+    '/gone/many.jsonl': gone('many', { entries: Object.fromEntries(many(250, (k) => [`many/r${k}`, v2entry(plain(100, 10), 0, 'many')])), events: [event(plain(5000, 500), 0, 'y')] }),
+    '/gone/older.jsonl': gone('older', { entries: { 'older/r1': v2entry(A, 0, 'older'), 'older/r2': v2entry(C, 2 * day, 'older') }, events: [event(B, 0, 'z'), event(C, 2 * day, 'w')], open: [{ at: START, counts: [40, 0, 60, 10], thread: null, turn: null, model: 'gpt-old' }], prev: [100, 60, 0, 10, 110] }),
+  } });
+  x.write('data/cache.json', v3);
+  const store = await x.read();
+  const of = Object.fromEntries(store.sessions().map((s) => [s.id, [s.use.reduce((a, u) => a + u.input + u.cacheRead + u.output, 0), Boolean(s.uncertain)]]));
+  assert.deepEqual([of.a, of.fine, of.pending, of.many], [[27_500, false], [220, false], [110, false], [33_000, true]]);
+  assert.equal(fs.readFileSync(path.join(x.data, 'cache.v3.json'), 'utf8'), v3);
+  assert.deepEqual(sums(await x.read()), sums(store));
+  const states = JSON.parse(fs.readFileSync(path.join(x.data, 'cache.json'), 'utf8')).files;
+  assert.ok(Object.keys(states['/gone/fine.jsonl'].entries).every((k) => !k.includes('2026') && !k.includes('/40/')));
+  assert.ok(Object.entries(states).every(([k, s]) => k === f || !(s.open?.length || s.prev)), 'a deleted log cannot go on');
+  // The copy of the old cache follows a time limit in every part.
+  await x.read({ historyFrom: START + day * 60_000 });
+  const copy = JSON.parse(fs.readFileSync(path.join(x.data, 'cache.v3.json'), 'utf8')).files;
+  assert.deepEqual(Object.keys(copy), ['/gone/older.jsonl']);
+  assert.doesNotMatch(JSON.stringify(copy), /gpt-old|older\/r1/);
+  assert.equal(copy['/gone/older.jsonl'].events[0][2], 0);
+});

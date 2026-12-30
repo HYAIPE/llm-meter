@@ -40,7 +40,7 @@ class Live
     public List<Session> Sessions = new List<Session>();
     public List<Command> Commands = new List<Command>();
     public int Idle;
-    public bool Scanned;
+    public bool Scanned, Exposed; // others may be able to open the key, see lib/access.mjs
     public string Show;
     public int Count(string status) { return Sessions.Count(x => x.Status == status); }
 }
@@ -262,6 +262,12 @@ class Widget : Window
         for (int i = 0; i < providers.Count; i++) DrawProvider(providers[i], i > 0);
         if (mode == Line) DrawRunningLine(); else if (mode == Panel) DrawRunningPanel(); else DrawSidebar();
         var notes = providers.Where(p => p.Error != null).Select(p => p.Error).ToList();
+        if (live != null && live.Exposed)
+        {
+            const string warning = "other accounts may be able to read this, see the dashboard";
+            if (mode == Line) notes.Add(warning);
+            else { var note = Note(warning); note.Foreground = Yellow; note.Margin = new Thickness(0, 10, 0, 0); content.Children.Add(note); }
+        }
         if (problem != null) notes.Add(problem);
         if (notes.Count > 0) ToolTip = string.Join("\n", notes);
     }
@@ -657,7 +663,7 @@ class Widget : Window
         return Hex(bytes);
     }
 
-    // Made by the server before it answers anyone, and never sent. See lib/access.mjs.
+    // The server makes it when it starts, before its first answer, so only read it after that. Never sent. See lib/access.mjs.
     static byte[] ReadKey()
     {
         try
@@ -681,25 +687,24 @@ class Widget : Window
     async Task<string> Ask(string path, string body = null)
     {
         if (!await ServerAnswers()) throw new HttpRequestException();
-        var key = ReadKey();
-        await Send(key, "/api/settings", null, false); // first without a pass, so another program on the port never gets one
-        return await Send(key, path, body, true);
+        await Send(null, "/api/settings", null); // first without a pass, so another program on the port never gets one
+        return await Send(ReadKey(), path, body);
     }
 
-    // Only believes an answer from a server that knows the key too. A pass lasts under a minute.
-    async Task<string> Send(byte[] key, string path, string body, bool withPass)
+    // Only believes an answer from a server that knows the key too. A pass lasts under a minute. Without a key, none is sent.
+    async Task<string> Send(byte[] key, string path, string body)
     {
         string nonce = RandomText();
         using (var message = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, Url + path))
         {
-            if (withPass) message.Headers.Add("Authorization", "Bearer " + Pass(key, "use"));
+            if (key != null) message.Headers.Add("Authorization", "Bearer " + Pass(key, "use"));
             message.Headers.Add("X-Llm-Meter-Nonce", nonce);
             if (body != null) message.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
             using (var res = await http.SendAsync(message))
             {
                 IEnumerable<string> proof;
-                if (!res.Headers.TryGetValues("X-Llm-Meter-Proof", out proof) || proof.First() != Sign(key, "server." + nonce)) throw new WrongServer();
-                if (!withPass) return null;
+                if (!res.Headers.TryGetValues("X-Llm-Meter-Proof", out proof) || proof.First() != Sign(key ?? ReadKey(), "server." + nonce)) throw new WrongServer();
+                if (key == null) return null;
                 res.EnsureSuccessStatusCode();
                 return await res.Content.ReadAsStringAsync();
             }
@@ -794,7 +799,7 @@ class Widget : Window
     static Live ParseLive(string json)
     {
         var all = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
-        var result = new Live { Scanned = (bool)all["scanned"], Show = Str(all, "show") };
+        var result = new Live { Scanned = (bool)all["scanned"], Show = Str(all, "show"), Exposed = all.ContainsKey("exposed") };
         foreach (var x in Items(all, "sessions"))
         {
             var last = Items(x, "events").LastOrDefault();
