@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -23,7 +24,7 @@ using System.Windows.Threading;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 class Limit { public string Label; public double Used; public double Minutes; public DateTime? ResetsAt; }
-class Provider { public string Name; public string Error; public bool Missing; public List<Limit> Limits = new List<Limit>(); }
+class Provider { public string Name; public string Error; public bool Missing; public double Updated; public List<Limit> Limits = new List<Limit>(); }
 
 class Agent { public string Title, Step; public double Since; }
 class Session
@@ -40,20 +41,24 @@ class Live
     public List<Command> Commands = new List<Command>();
     public int Idle;
     public bool Scanned;
+    public string Show;
     public int Count(string status) { return Sessions.Count(x => x.Status == status); }
 }
 
 class Widget : Window
 {
     static readonly string Root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
-    static readonly string Port = Environment.GetEnvironmentVariable("PORT") ?? "4517";
+    static readonly string Port = ValidPort(Environment.GetEnvironmentVariable("PORT"));
     static readonly string Url = "http://127.0.0.1:" + Port;
-    static readonly string DataDir = Environment.GetEnvironmentVariable("LLM_METER_DATA") ?? Path.Combine(Root, "data");
+    static readonly string DataDir = FindData();
     static readonly string SettingsFile = Path.Combine(DataDir, "widget.json");
     static readonly string NamesFile = Path.Combine(DataDir, "names.json");
     static readonly string StartupLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "LLM Meter.lnk");
 
-    readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(40) };
+    readonly HttpClient http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
+    {
+        Timeout = TimeSpan.FromSeconds(40), MaxResponseContentBufferSize = 8 << 20,
+    };
     readonly StackPanel content = new StackPanel();
     readonly Border panel = new Border { CornerRadius = new CornerRadius(4), BorderBrush = White(0x30), BorderThickness = new Thickness(1) };
     List<Provider> providers;
@@ -120,6 +125,35 @@ class Widget : Window
         Every(20, Draw); // keeps the countdowns moving
         Every(2, StayOnTop);
         Every(0.18, Animate);
+    }
+
+    // The same rules as in server.mjs and lib/data.mjs.
+    static string ValidPort(string text)
+    {
+        int port;
+        return int.TryParse(text, out port) && port > 0 && port < 65536 ? port.ToString() : "4517";
+    }
+
+    // A folder that only this Windows user can open. Files from an earlier version are copied there once.
+    static string FindData()
+    {
+        string chosen = Environment.GetEnvironmentVariable("LLM_METER_DATA");
+        if (!string.IsNullOrEmpty(chosen)) return Path.GetFullPath(chosen);
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LLM Meter"), old = Path.Combine(Root, "data");
+        if (Directory.Exists(dir) || !Directory.Exists(old)) return dir;
+        string fresh = dir + "." + Process.GetCurrentProcess().Id + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(fresh);
+            foreach (var file in Directory.GetFiles(old)) File.Copy(file, Path.Combine(fresh, Path.GetFileName(file)));
+            Directory.Move(fresh, dir);
+        }
+        catch (Exception)
+        {
+            try { Directory.Delete(fresh, true); } catch (Exception) { }
+            if (!Directory.Exists(dir)) return old; // keep working, and try again at the next start
+        }
+        return dir;
     }
 
     static void Every(double seconds, Action action)
@@ -237,7 +271,7 @@ class Widget : Window
         var header = new StackPanel
         {
             Orientation = Orientation.Horizontal, Tag = p, Background = Brushes.Transparent, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left,
-            ToolTip = hide ? "Click to show the limits" : "Click to hide the limits", // see OnPress
+            ToolTip = (hide ? "Click to show the limits" : "Click to hide the limits") + (p.Updated > 0 ? "\nUpdated " + Ago(p.Updated) + " ago" : ""), // see OnPress
         };
         header.Children.Add(name);
         header.Children.Add(Arrow(hide));
@@ -480,6 +514,12 @@ class Widget : Window
         var summary = Paragraph(live.Sessions.Count == 0 ? "nothing open" : Summary(), 195, 3);
         summary.Margin = new Thickness(0, 2, 0, 0);
         content.Children.Add(summary);
+        if (live.Show == "names" && live.Count("working") > 0)
+        {
+            var hint = Paragraph("To also see what they are doing: right-click, Show, Everything", 150, 2);
+            hint.Margin = new Thickness(0, 2, 0, 0);
+            content.Children.Add(hint);
+        }
         foreach (var x in live.Sessions)
         {
             bool idle = x.Status == "idle";
@@ -596,6 +636,88 @@ class Widget : Window
 
     // ---- Data ----
 
+    class WrongServer : Exception { }
+
+    static string Hex(byte[] bytes) { return string.Concat(bytes.Select(x => x.ToString("x2"))); }
+
+    static string Sign(byte[] key, string text)
+    {
+        using (var h = new HMACSHA256(key)) return Hex(h.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    static string RandomText()
+    {
+        var bytes = new byte[16];
+        using (var random = RandomNumberGenerator.Create()) random.GetBytes(bytes);
+        return Hex(bytes);
+    }
+
+    // Made by the server before it answers anyone, and never sent. See lib/access.mjs.
+    static byte[] ReadKey()
+    {
+        try
+        {
+            string text = File.ReadAllText(Path.Combine(DataDir, "access.key")).Trim();
+            if (text.Length == 64) return Enumerable.Range(0, 32).Select(i => Convert.ToByte(text.Substring(i * 2, 2), 16)).ToArray();
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (FormatException) { }
+        throw new WrongServer();
+    }
+
+    static string Pass(byte[] key, string kind)
+    {
+        var until = DateTime.UtcNow.AddSeconds(55) - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        string body = kind + "." + (long)until.TotalMilliseconds + "." + RandomText();
+        return body + "." + Sign(key, body);
+    }
+
+    async Task<string> Ask(string path, string body = null)
+    {
+        if (!await ServerAnswers()) throw new HttpRequestException();
+        var key = ReadKey();
+        await Send(key, "/api/settings", null, false); // first without a pass, so another program on the port never gets one
+        return await Send(key, path, body, true);
+    }
+
+    // Only believes an answer from a server that knows the key too. A pass lasts under a minute.
+    async Task<string> Send(byte[] key, string path, string body, bool withPass)
+    {
+        string nonce = RandomText();
+        using (var message = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, Url + path))
+        {
+            if (withPass) message.Headers.Add("Authorization", "Bearer " + Pass(key, "use"));
+            message.Headers.Add("X-Llm-Meter-Nonce", nonce);
+            if (body != null) message.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+            using (var res = await http.SendAsync(message))
+            {
+                IEnumerable<string> proof;
+                if (!res.Headers.TryGetValues("X-Llm-Meter-Proof", out proof) || proof.First() != Sign(key, "server." + nonce)) throw new WrongServer();
+                if (!withPass) return null;
+                res.EnsureSuccessStatusCode();
+                return await res.Content.ReadAsStringAsync();
+            }
+        }
+    }
+
+    async Task OpenDashboard()
+    {
+        try
+        {
+            await Ask("/api/settings"); // so that the pass below does not go to another program
+            Launch(Url + "/#" + Pass(ReadKey(), "open"));
+        }
+        catch (Exception) { MessageBox.Show(problem ?? "The dashboard server does not answer. Try again in a minute.", Title); }
+    }
+
+    async Task SetShow(string value)
+    {
+        try { await Ask("/api/settings", "{\"show\":\"" + value + "\"}"); }
+        catch (Exception) { MessageBox.Show("Could not save the setting. The dashboard server does not answer.", Title); return; }
+        await RefreshLive();
+    }
+
     async Task Refresh(bool force)
     {
         if (loading) return;
@@ -604,14 +726,11 @@ class Widget : Window
         {
             if (!await ServerAnswers()) StartServer();
             for (int i = 0; i < 20 && !await ServerAnswers(); i++) await Task.Delay(250);
-            using (var res = await http.GetAsync(Url + "/api/quota" + (force ? "?force" : "")))
-            {
-                res.EnsureSuccessStatusCode();
-                providers = Parse(await res.Content.ReadAsStringAsync());
-                problem = null;
-            }
+            providers = Parse(await Ask("/api/quota" + (force ? "?force" : "")));
+            problem = null;
         }
         catch (System.ComponentModel.Win32Exception) { problem = "Node.js was not found. Install it, then restart the widget."; }
+        catch (WrongServer) { problem = "Port " + Port + " is used by another program, or by another version of LLM Meter. Close it, or set PORT to another number."; }
         catch (Exception) { problem = "Can't reach the dashboard server. Trying again every minute."; }
         finally { loading = false; }
         Draw();
@@ -625,7 +744,7 @@ class Widget : Window
         liveLoading = true;
         bool failed = liveFailed;
         string json = null;
-        try { json = await http.GetStringAsync(Url + "/api/live?brief" + (mode == Sidebar ? "" : "&scan=0")); liveFailed = false; }
+        try { json = await Ask("/api/live?brief" + (mode == Sidebar ? "" : "&scan=0")); liveFailed = false; }
         catch (Exception) { liveFailed = true; }
         finally { liveLoading = false; }
         if (json == liveJson && failed == liveFailed) return;
@@ -646,7 +765,7 @@ class Widget : Window
     static Live ParseLive(string json)
     {
         var all = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<Dictionary<string, object>>(json);
-        var result = new Live { Scanned = (bool)all["scanned"] };
+        var result = new Live { Scanned = (bool)all["scanned"], Show = Str(all, "show") };
         foreach (var x in Items(all, "sessions"))
         {
             var last = Items(x, "events").LastOrDefault();
@@ -680,6 +799,8 @@ class Widget : Window
         {
             var q = (Dictionary<string, object>)all[name.ToLowerInvariant()];
             var p = new Provider { Name = name, Error = q["error"] as string, Missing = true.Equals(q["missing"]) };
+            object updated;
+            if (q.TryGetValue("updatedAt", out updated) && updated != null) p.Updated = Convert.ToDouble(updated);
             foreach (Dictionary<string, object> w in (System.Collections.IEnumerable)q["windows"])
                 p.Limits.Add(new Limit
                 {
@@ -702,12 +823,24 @@ class Widget : Window
     {
         if (server != null && !server.HasExited && (DateTime.UtcNow - serverStarted).TotalSeconds < 30) return;
         StopServer();
-        var info = new ProcessStartInfo("node", "server.mjs --with-parent")
+        var info = new ProcessStartInfo(FindNode(), "server.mjs --with-parent")
         {
             WorkingDirectory = Root, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
         };
+        info.EnvironmentVariables["LLM_METER_DATA"] = DataDir;
         server = Process.Start(info);
         serverStarted = DateTime.UtcNow;
+    }
+
+    // Only looks in the folders of PATH. Windows itself would try the current folder first.
+    static string FindNode()
+    {
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Select(x => x.Trim().Trim('"')))
+        {
+            try { if (Path.IsPathRooted(dir) && File.Exists(Path.Combine(dir, "node.exe"))) return Path.Combine(dir, "node.exe"); }
+            catch (ArgumentException) { } // not a valid path
+        }
+        throw new System.ComponentModel.Win32Exception(2);
     }
 
     // The server exits when its input closes, which also happens if the widget crashes.
@@ -739,10 +872,11 @@ class Widget : Window
         ContextMenuOpening += delegate(object sender, ContextMenuEventArgs e)
         {
             target = SessionAt(e.OriginalSource, false);
+            if (live != null && live.Show == "private") target = null; // its real name is not known here
             rename.Visibility = line.Visibility = target != null ? Visibility.Visible : Visibility.Collapsed;
             original.Visibility = target != null && target.OriginalTitle != null ? Visibility.Visible : Visibility.Collapsed;
         };
-        add("Open dashboard", delegate { Launch(Url); });
+        add("Open dashboard", delegate { var ignored = OpenDashboard(); });
         add("Refresh now", delegate { var ignored = Refresh(true); });
         var view = new MenuItem { Header = "View" };
         var views = new[] { "One line", "Panel", "Sidebar" };
@@ -763,6 +897,16 @@ class Widget : Window
             glass.Items.Add(item);
         }
         menu.Items.Add(glass);
+        var show = new MenuItem { Header = "Show" };
+        var levels = new[] { "all", "names", "private" };
+        foreach (var text in new[] { "Everything", "Session names only", "Private" })
+        {
+            string level = levels[show.Items.Count];
+            var item = new MenuItem { Header = text };
+            item.Click += delegate { var ignored = SetShow(level); };
+            show.Items.Add(item);
+        }
+        menu.Items.Add(show);
         var startup = add("Start with Windows", ToggleStartup);
         menu.Items.Add(new Separator());
         add("Close widget", Close);
@@ -771,6 +915,8 @@ class Widget : Window
             startup.IsChecked = File.Exists(StartupLink);
             for (int i = 0; i < views.Length; i++) ((MenuItem)view.Items[i]).IsChecked = i == mode;
             for (int i = 0; i < Tints.Length; i++) ((MenuItem)glass.Items[i]).IsChecked = i == tintLevel;
+            show.IsEnabled = live != null;
+            for (int i = 0; i < levels.Length; i++) ((MenuItem)show.Items[i]).IsChecked = live != null && live.Show == levels[i];
         };
         return menu;
     }

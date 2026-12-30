@@ -23,6 +23,7 @@ function setup(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-meter-'));
   process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'claude');
   process.env.CODEX_HOME = path.join(dir, 'codex');
+  process.env.LLM_METER_DATA = path.join(dir, 'data');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return {
     data: path.join(dir, 'data'),

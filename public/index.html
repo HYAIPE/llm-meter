@@ -60,6 +60,26 @@
     <div id="sessions" class="scroll"></div>
     <button id="more" type="button" hidden>Show more</button>
   </section>
+
+  <section class="card settings">
+    <div class="head"><h2>Settings</h2><span id="saved" class="muted" role="status"></span></div>
+    <label>Show in the dashboard and widget
+      <select id="show">
+        <option value="all">Everything, also what agents are doing</option>
+        <option value="names">Session names, without what they do</option>
+        <option value="private">Private: only projects, status and limits</option>
+      </select></label>
+    <label>Keep token history
+      <select id="keep">
+        <option value="0">Forever</option>
+        <option value="365">1 year</option>
+        <option value="90">90 days</option>
+        <option value="30">30 days</option>
+      </select></label>
+    <label>Leave out these projects, one folder or name per line
+      <textarea id="exclude" rows="3" spellcheck="false"></textarea></label>
+    <button id="clear" type="button">Clear history</button>
+  </section>
 </main>
 <div id="tip" role="status" hidden></div>
 <script type="module" src="/app.js"></script>

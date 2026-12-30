@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeEvents, codexEvents, findTerminals, hideSecrets, nestThreads, readLive, terminalOf, windowFor, withDone } from '../lib/live.mjs';
+import { claudeEvents, codexEvents, findTerminals, nestThreads, readLive, terminalOf, windowFor, withDone } from '../lib/live.mjs';
 import { readNames, withNames } from '../lib/names.mjs';
+import { hideSecrets } from '../lib/privacy.mjs';
 
 const timestamp = '2026-12-25T18:00:00Z';
 
@@ -70,6 +71,8 @@ test('Live list: open sessions with running subagents and recent Codex threads',
     fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n'));
   };
   const say = { type: 'assistant', timestamp, message: { model: 'm', content: [{ type: 'text', text: 'Hi' }] } };
+  write('claude/ide/1.lock', { workspaceFolders: [null, 5, '/w'], authToken: 'x' });
+  write('claude/ide/2.lock', { workspaceFolders: 7 });
   write('claude/sessions/1.json', { pid: process.pid, sessionId: 's1', cwd: '/w/app', status: 'busy', name: 'Build', startedAt: 1 });
   write('claude/sessions/2.json', { pid: 2 ** 30, sessionId: 's2', cwd: '/w/app', status: 'busy', startedAt: 1 });
   write('claude/projects/p/s1.jsonl', say);
